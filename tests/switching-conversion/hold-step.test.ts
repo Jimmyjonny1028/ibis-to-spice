@@ -9,7 +9,7 @@ for (const [unitInterval, duration] of [
   ["40ns", "80ns"],
 ]) {
   // The shorter interval trims a settled rising tail. The longer one retains it.
-  test.failing(`keeps changing coefficient knots at least 1 ps apart at ${unitInterval}`, () => {
+  test(`keeps changing coefficient knots at least 1 ps apart at ${unitInterval}`, () => {
     const text = vendorSource("W631GG6MB-12.ibs")
     const converted = convertIbisModelToSpice(
       text,

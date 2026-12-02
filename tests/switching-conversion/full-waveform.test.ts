@@ -19,7 +19,7 @@ test("retains every measured coefficient when the entire waveform fits", () => {
   assert.equal(converted.metadata.switchingTails, undefined)
   const expected = [
     ...rise,
-    [5e-9 - 1e-15, ...rise[rise.length - 1].slice(1)],
+    [5e-9 - 10e-12, ...rise[rise.length - 1].slice(1)],
     ...fall.map(([time, ku, kd]) => [5e-9 + time, ku, kd]),
     [10e-9, ...fall[fall.length - 1].slice(1)],
   ]

@@ -10,8 +10,8 @@ import {
 } from "./switching-tail"
 import type { ConvertedBuffer } from "./types"
 
-const HOLD_STEP_SECONDS = 1e-15
-const HOLD_STEP_GAP_FRACTION = 1e-6
+const HOLD_STEP_SECONDS = 1e-11
+const HOLD_STEP_GAP_FRACTION = 0.5
 const TIME_ROUNDING_ULPS = 4
 
 interface ScheduledSwitchingCoefficients {
@@ -82,7 +82,7 @@ function captureEdge({
   return points
 }
 
-/** Place a hold knot as close as possible before the trigger while retaining a distinct time. */
+/** Target a 10 ps ramp into the next edge while keeping the hold knot distinct. */
 function getPreEdgeHold(
   start: number,
   precedingTime: number,

@@ -1163,8 +1163,8 @@ function findWaveformTailTruncation({
 }
 
 // lib/switching-coefficients.ts
-var HOLD_STEP_SECONDS = 1e-15;
-var HOLD_STEP_GAP_FRACTION = 1e-6;
+var HOLD_STEP_SECONDS = 1e-11;
+var HOLD_STEP_GAP_FRACTION = 0.5;
 var TIME_ROUNDING_ULPS = 4;
 function isSameTime(a, b) {
   return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * Number.EPSILON * TIME_ROUNDING_ULPS;
