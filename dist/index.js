@@ -864,8 +864,8 @@ function findWaveformTailTruncation({
 }
 
 // lib/switching-coefficients.ts
-var HOLD_STEP_SECONDS = 1e-15;
-var HOLD_STEP_GAP_FRACTION = 1e-6;
+var HOLD_STEP_SECONDS = 1e-11;
+var HOLD_STEP_GAP_FRACTION = 0.5;
 function captureEdge({
   coefficients,
   start,

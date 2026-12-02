@@ -11,8 +11,8 @@ import {
 import type { ConvertedBuffer } from "./types"
 
 /** Preserve the measured start across the converter's pre-edge hold interval. */
-const HOLD_STEP_SECONDS = 1e-15
-const HOLD_STEP_GAP_FRACTION = 1e-6
+const HOLD_STEP_SECONDS = 1e-11
+const HOLD_STEP_GAP_FRACTION = 0.5
 
 interface ScheduledSwitchingCoefficients {
   samples: SwitchingCoefficientSamples
