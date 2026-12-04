@@ -1,6 +1,6 @@
 import { CONVERTER_VERSION, convertIbisBuffer, seconds, sourceHash, spiceNumber } from "./convert"
 import { cornerValue, IbisError, parseIbis } from "./parse-ibis"
-import { IBIS_REFERENCE_ERROR_CODES, resolveIbisReferences } from "./references"
+import { IBIS_REFERENCE_ERROR_CODES, resolveIbisReferenceVoltages, resolveIbisReferences } from "./references"
 import { validateIbisDefinitionSource } from "./validate-source"
 import type { ConvertedBuffer, ConvertedGeneralIbisComponent, IbisBitsStimulus, IbisComponent, IbisConversionMetadata, IbisCorner, IbisModelDefinition, IbisRunConfig, IbisTimeInput } from "./types"
 
@@ -177,6 +177,9 @@ export function convertIbisModelToSpice(input: string | Uint8Array, definition: 
     if (schedule) {
       const weights = bitWeights(converted, schedule)
       for (const [label, column] of [["KU", 1], ["KD", 2]] as const) lines.push(`V${label}${i} ${label}${i} ${ground} PWL(${weights.map((sample) => `${spiceNumber(sample[0])} ${spiceNumber(sample[column])}`).join(" ")})`)
+      // Bounded tables are flat outside the vendor domain, so Newton from 0 V can strand a DC-floating pad; start it at its drive level.
+      const voltages = resolveIbisReferenceVoltages({ buffer: converted.buffer, corner: definition.corner })
+      lines.push(`.nodeset v(${die})=${spiceNumber(schedule.initialState ? voltages.pullup : voltages.pulldown)}`)
     }
     lines.push(`XBUF${i} ${die} ${[pin.references.pullup, pin.references.pulldown, pin.references.powerClamp, pin.references.groundClamp, ...(pin.references.external ? [pin.references.external] : [])].map(refNode).join(" ")}${schedule ? ` KU${i} KD${i}` : ""} ${bufferName}`)
   }

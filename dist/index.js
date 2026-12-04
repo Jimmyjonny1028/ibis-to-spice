@@ -195,6 +195,8 @@ function convertIbisModelToSpice(input, definition, run) {
     if (schedule) {
       const weights = bitWeights(converted, schedule);
       for (const [label, column] of [["KU", 1], ["KD", 2]]) lines.push(`V${label}${i} ${label}${i} ${ground} PWL(${weights.map((sample) => `${spiceNumber(sample[0])} ${spiceNumber(sample[column])}`).join(" ")})`);
+      const voltages = resolveIbisReferenceVoltages({ buffer: converted.buffer, corner: definition.corner });
+      lines.push(`.nodeset v(${die})=${spiceNumber(schedule.initialState ? voltages.pullup : voltages.pulldown)}`);
     }
     lines.push(`XBUF${i} ${die} ${[pin.references.pullup, pin.references.pulldown, pin.references.powerClamp, pin.references.groundClamp, ...pin.references.external ? [pin.references.external] : []].map(refNode).join(" ")}${schedule ? ` KU${i} KD${i}` : ""} ${bufferName}`);
   }
