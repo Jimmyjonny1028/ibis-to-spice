@@ -14,7 +14,7 @@ for (const [initialState, expected] of [[1, 3.3], [0, 0]] as const) {
     const deck = `Initial state operating point\n.options rshunt=1e10 gminsteps=0 srcsteps=0\n${converted.source}\nVdd dd 0 3.3\nX1 y 0 dd ${name}\nRs y far 0.5\nCl far 0 2p\n.op\n.end`
     const engine = await createEngine()
     const { simulationResultCircuitJson: json } = await engine.simulate(deck)
-    const voltage = json.find((item: any) => item.type === "simulation_dc_operating_point_voltage" && item.name === "far")!.voltage
+    const voltage = json.find((item) => item.type === "simulation_dc_operating_point_voltage" && item.name === "far")!.voltage
     expect(Math.abs(voltage - expected)).toBeLessThan(0.01)
   }, 60000)
 }
