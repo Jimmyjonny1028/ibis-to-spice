@@ -6,8 +6,13 @@ import {
 import {
   buildPackageCapacitances,
   buildPackageNetwork,
+  type PackageNetwork,
+  type PackageStamp,
+  type PackageTerminal,
+  resolveBranchBallCounts,
   resolvePackageTerminals,
 } from "./package-network"
+import type { CoupledPackageModel } from "./coupled-package"
 import { resolveRailReferences } from "./package-rails"
 import type {
   ConvertedBuffer,
@@ -15,10 +20,14 @@ import type {
   IbisConversionMetadata,
   IbisCorner,
   IbisDocument,
+  IbisPackageDieRails,
 } from "./types"
 
 const PACKAGE_WARNING =
   "Vendor package parasitics applied. Die voltage sources bias rail branches with DC resistance."
+
+const PACKAGE_DIE_RAIL_WARNING =
+  "Vendor package parasitics applied. Die rails reach the board only through their package branches; no ideal die bias sources."
 
 const COUPLED_PACKAGE_WARNING = [
   "Coupled package: zero series current and floating capacitance at unused pins.",
@@ -29,9 +38,15 @@ const COUPLED_PACKAGE_WARNING = [
 export const PACKAGE_OMISSION =
   "Vendor package excluded by explicit packagePolicy=omit"
 
-interface ExtendedPackage {
+/** The stamped package network and the data callers need to describe it. */
+export interface ExtendedPackage {
   dieNodes: Map<string, string>
-  elements: string[]
+  elements: PackageStamp[]
+  terminals: PackageTerminal[]
+  network: PackageNetwork
+  coupled?: CoupledPackageModel
+  /** Balls per package branch key. */
+  ballCounts: Map<string, number>
   data: IbisConversionMetadata["packageData"]
   warnings: string[]
 }
@@ -68,6 +83,8 @@ export function buildExtendedPackage({
   buffers,
   corner,
   sourceLabel,
+  dieRails,
+  ballCounts,
 }: {
   mapping: Record<string, string>
   metadata: IbisConversionMetadata
@@ -76,6 +93,9 @@ export function buildExtendedPackage({
   buffers: ConvertedBuffer[]
   corner: IbisCorner
   sourceLabel: string
+  dieRails: IbisPackageDieRails
+  /** Balls per physical rail pin. */
+  ballCounts: Record<string, number>
 }): ExtendedPackage {
   const terminals = resolvePackageTerminals(
     mapping,
@@ -94,11 +114,18 @@ export function buildExtendedPackage({
     buffers,
     corner,
   })
+  const branchBallCounts = resolveBranchBallCounts({
+    terminals,
+    coupled,
+    ballCounts,
+  })
   const network = buildPackageNetwork({
     terminals,
     coupled,
     component,
     references: railReferences,
+    dieRails,
+    ballCounts: branchBallCounts,
   })
   const elements = [
     ...network.elements,
@@ -108,13 +135,18 @@ export function buildExtendedPackage({
       pins: metadata.pins,
       coupled,
       railReferences,
+      ballCounts: branchBallCounts,
     }),
   ]
   const result = {
     dieNodes: network.dieSpiceNodes,
     elements,
+    terminals,
+    network,
+    coupled,
+    ballCounts: branchBallCounts,
     data: metadata.packageData,
-    warnings: [PACKAGE_WARNING],
+    warnings: [packageWarning(dieRails)],
   }
   if (!coupled) return result
   return {
@@ -147,6 +179,12 @@ export function buildExtendedPackage({
       }),
     ],
   }
+}
+
+/** The vendor package warning for the selected die rail connection. */
+export function packageWarning(dieRails: IbisPackageDieRails): string {
+  if (dieRails === "package") return PACKAGE_DIE_RAIL_WARNING
+  return PACKAGE_WARNING
 }
 
 export { PACKAGE_WARNING }

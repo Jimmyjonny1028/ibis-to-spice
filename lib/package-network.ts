@@ -1,7 +1,11 @@
 import { IbisError } from "./parse-ibis"
-import type { IbisComponent, IbisConversionMetadata } from "./types"
+import type {
+  IbisComponent,
+  IbisConversionMetadata,
+  IbisPackageDieRails,
+} from "./types"
 import {
-  buildCoupledPackageSpiceElements,
+  buildCoupledPackageStamps,
   type CoupledPackageModel,
   PI_SECTION_SHUNT_COUNT,
 } from "./coupled-package"
@@ -26,11 +30,29 @@ export interface PackageTerminal {
   terms?: PinPackageTerms
 }
 
+/** One SPICE card of the package network and the package branches it belongs to. */
+export interface PackageStamp {
+  card: string
+  /** Branch keys: the physical pin, or the matrix pin of a merged bus. */
+  branches: PackagePinName[]
+}
+
 /** Package branches and the node remapping for die buffers. */
-interface PackageNetwork {
+export interface PackageNetwork {
   branches: Map<PackagePinName, PackageBranch>
   dieSpiceNodes: Map<string, string>
-  elements: string[]
+  elements: PackageStamp[]
+}
+
+/** The package branch a mapped physical pin uses: its own, or its merged matrix pin's. */
+export function packageBranchKey({
+  packagePinName,
+  coupled,
+}: {
+  packagePinName: PackagePinName
+  coupled?: CoupledPackageModel
+}): PackagePinName {
+  return coupled?.mergedPins[packagePinName] || packagePinName
 }
 
 /** Resolve wrapper terminals independently of physical package pins. */
@@ -55,15 +77,20 @@ export function buildPackageNetwork({
   coupled,
   component,
   references,
+  dieRails,
+  ballCounts,
 }: {
   terminals: PackageTerminal[]
   coupled?: CoupledPackageModel
   component: IbisComponent
   references: ReturnType<typeof resolveRailReferences>
+  dieRails: IbisPackageDieRails
+  /** Balls per branch key, from resolveBranchBallCounts. */
+  ballCounts: Map<PackagePinName, number>
 }): PackageNetwork {
   const branches = new Map<PackagePinName, PackageBranch>()
   const dieSpiceNodes = new Map<string, string>()
-  const elements: string[] = []
+  const elements: PackageStamp[] = []
   const mergedVoltages = new Map<PackagePinName, number>()
   for (const [index, terminal] of terminals.entries()) {
     const { packagePinName, port, boardSpiceNode } = terminal
@@ -71,7 +98,7 @@ export function buildPackageNetwork({
       dieSpiceNodes.set(port, boardSpiceNode)
       continue
     }
-    const matrixPinName = coupled?.mergedPins[packagePinName] || packagePinName
+    const matrixPinName = packageBranchKey({ packagePinName, coupled })
     const railVoltageVolts = references.get(port)?.voltageVolts
     const previous = mergedVoltages.get(matrixPinName)
     if (railVoltageVolts !== undefined) {
@@ -89,6 +116,8 @@ export function buildPackageNetwork({
     const canonicalTerminal = terminals.find(
       (entry) => entry.packagePinName === matrixPinName,
     )
+    let dieBiasVolts = railVoltageVolts
+    if (dieRails === "package") dieBiasVolts = undefined
     const branch = buildPackageBranch({
       terminal: canonicalTerminal?.boardSpiceNode || boardSpiceNode,
       packagePinName: canonicalTerminal?.packagePinName || packagePinName,
@@ -96,16 +125,16 @@ export function buildPackageNetwork({
       matrixPinName,
       terms: canonicalTerminal?.terms || terminal.terms,
       coupled,
-      railVoltageVolts,
+      railVoltageVolts: dieBiasVolts,
+      ballCount: ballCounts.get(matrixPinName),
     })
     branches.set(matrixPinName, branch)
-    elements.push(...branch.elements)
+    for (const card of branch.elements)
+      elements.push({ card, branches: [matrixPinName] })
   }
   for (const { port, packagePinName } of terminals) {
     if (packagePinName === undefined) continue
-    const branch = branches.get(
-      coupled?.mergedPins[packagePinName] || packagePinName,
-    )
+    const branch = branches.get(packageBranchKey({ packagePinName, coupled }))
     if (!branch)
       throw new IbisError(
         "invalid_package",
@@ -133,18 +162,20 @@ export function buildPackageCapacitances({
   pins,
   coupled,
   railReferences,
+  ballCounts,
 }: {
   terminals: PackageTerminal[]
   network: PackageNetwork
   pins: IbisConversionMetadata["pins"]
   coupled?: CoupledPackageModel
   railReferences: ReturnType<typeof resolveRailReferences>
-}): string[] {
+  ballCounts: Map<PackagePinName, number>
+}): PackageStamp[] {
   const { dieSpiceNodes, branches } = network
   const ground = resolveCapacitanceGround(
     pins.map((pin) => dieSpiceNodes.get(pin.references.pulldown)),
   )
-  const elements: string[] = []
+  const elements: PackageStamp[] = []
   for (const [index, { packagePinName, port }] of terminals.entries()) {
     if (packagePinName === undefined) continue
     const branch = branches.get(packagePinName)
@@ -165,8 +196,14 @@ export function buildPackageCapacitances({
     const halfCapacitanceFarads =
       branch.capacitanceFarads / PI_SECTION_SHUNT_COUNT
     elements.push(
-      `${prefix}${index}a ${branch.boardSpiceNode} ${reference} ${halfCapacitanceFarads}`,
-      `${prefix}${index}b ${branch.seriesEndSpiceNode} ${reference} ${halfCapacitanceFarads}`,
+      {
+        card: `${prefix}${index}a ${branch.boardSpiceNode} ${reference} ${halfCapacitanceFarads}`,
+        branches: [packagePinName],
+      },
+      {
+        card: `${prefix}${index}b ${branch.seriesEndSpiceNode} ${reference} ${halfCapacitanceFarads}`,
+        branches: [packagePinName],
+      },
     )
   }
   if (!coupled) return elements
@@ -179,13 +216,48 @@ export function buildPackageCapacitances({
       )
     return branch
   })
+  const matrixStamps = buildCoupledPackageStamps({
+    matrices: coupled,
+    terminals: matrixBranches.map((branch) => branch.boardSpiceNode),
+    die: matrixBranches.map((branch) => branch.seriesEndSpiceNode),
+    ground,
+    ballCounts: coupled.activePins.map((pin) => ballCounts.get(pin) || 1),
+  })
   return [
     ...elements,
-    ...buildCoupledPackageSpiceElements({
-      matrices: coupled,
-      terminals: matrixBranches.map((branch) => branch.boardSpiceNode),
-      die: matrixBranches.map((branch) => branch.seriesEndSpiceNode),
-      ground,
-    }),
+    ...matrixStamps.map(({ card, pins: matrixPins }) => ({
+      card,
+      branches: matrixPins.map((index) => coupled.activePins[index]),
+    })),
   ]
+}
+
+/**
+ * Ball counts per package branch. Pins sharing one branch (a merged bus) must
+ * agree; a pin without a count takes its branch's count.
+ */
+export function resolveBranchBallCounts({
+  terminals,
+  coupled,
+  ballCounts,
+}: {
+  terminals: PackageTerminal[]
+  coupled?: CoupledPackageModel
+  ballCounts: Record<PackagePinName, number>
+}): Map<PackagePinName, number> {
+  const counts = new Map<PackagePinName, number>()
+  for (const { packagePinName } of terminals) {
+    if (packagePinName === undefined) continue
+    const count = ballCounts[packagePinName]
+    if (count === undefined) continue
+    const key = packageBranchKey({ packagePinName, coupled })
+    const previous = counts.get(key)
+    if (previous !== undefined && previous !== count)
+      throw new IbisError(
+        "invalid_ball_count",
+        `${packagePinName}: ball count ${count} differs from ${previous} on the shared package branch ${key}`,
+      )
+    counts.set(key, count)
+  }
+  return counts
 }

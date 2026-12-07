@@ -155,61 +155,155 @@ export function comparePinPackageTerms({
   return differences
 }
 
+/** One SPICE card of a coupled package and the matrix pin indexes it belongs to. */
+export interface CoupledPackageStamp {
+  card: string
+  pins: number[]
+}
+
 /**
  * Board-to-die currents define the signs of R and mutual L. Self resistors plus
  * CCVS terms realize the entire R matrix; signed K realizes L. Maxwell C is split
  * equally at board/die ends as one lumped pi section, relative to ideal die ground.
+ * `ballCounts[i]` is the number of identical balls matrix pin i stands for.
  */
-export function buildCoupledPackageSpiceElements({
-  matrices,
-  terminals,
-  die,
-  ground,
-}: {
+export function buildCoupledPackageSpiceElements(
+  args: CoupledPackageStampInput,
+): string[] {
+  return buildCoupledPackageStamps(args).map((stamp) => stamp.card)
+}
+
+/** Matrices, board and die nodes, shunt reference and ball counts of a coupled package. */
+export interface CoupledPackageStampInput {
   matrices: Pick<ReducedPackageMatrices, "R" | "L" | "C">
   terminals: string[]
   die: string[]
   ground: string
-}): string[] {
-  const elements: string[] = []
+  ballCounts?: number[]
+}
+
+/** Coupled package cards tagged with the matrix pins they belong to. */
+export function buildCoupledPackageStamps({
+  matrices,
+  terminals,
+  die,
+  ground,
+  ballCounts = [],
+}: CoupledPackageStampInput): CoupledPackageStamp[] {
+  const stamps: CoupledPackageStamp[] = []
   for (let i = 0; i < terminals.length; i++) {
+    const own = (card: string) => stamps.push({ card, pins: [i] })
     let node = `PKGS${i}`
-    elements.push(`VPKGS${i} ${terminals[i]} ${node} 0`)
+    own(`VPKGS${i} ${terminals[i]} ${node} 0`)
     if (matrices.R[i][i] > 0) {
-      elements.push(`RPKG${i} ${node} PKGR${i} ${matrices.R[i][i]}`)
+      own(`RPKG${i} ${node} PKGR${i} ${matrices.R[i][i]}`)
       node = `PKGR${i}`
     }
     for (let j = 0; j < terminals.length; j++) {
       if (i === j || matrices.R[i][j] === 0) continue
       const next = `PKGR${i}_${j}`
-      elements.push(
-        `HPKG${i}_${j} ${node} ${next} VPKGS${j} ${matrices.R[i][j]}`,
-      )
+      stamps.push({
+        card: `HPKG${i}_${j} ${node} ${next} VPKGS${j} ${matrices.R[i][j]}`,
+        pins: [i, j],
+      })
       node = next
     }
-    elements.push(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`)
+    own(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`)
     const shuntCapacitanceFarads = sumReferenceCapacitance(matrices.C[i])
     if (shuntCapacitanceFarads > 0) {
       const halfShuntCapacitanceFarads =
         shuntCapacitanceFarads / PI_SECTION_SHUNT_COUNT
-      elements.push(
-        `CPKG${i}a ${terminals[i]} ${ground} ${halfShuntCapacitanceFarads}`,
-        `CPKG${i}b ${die[i]} ${ground} ${halfShuntCapacitanceFarads}`,
-      )
+      own(`CPKG${i}a ${terminals[i]} ${ground} ${halfShuntCapacitanceFarads}`)
+      own(`CPKG${i}b ${die[i]} ${ground} ${halfShuntCapacitanceFarads}`)
     }
+    for (const card of parallelBallCards({
+      index: i,
+      matrices,
+      terminal: terminals[i],
+      die: die[i],
+      ground,
+      ballCount: ballCounts[i] || 1,
+    }))
+      own(card)
     for (let j = i + 1; j < terminals.length; j++) {
       const coupling =
         matrices.L[i][j] / Math.sqrt(matrices.L[i][i] * matrices.L[j][j])
       if (coupling !== 0)
-        elements.push(`KPKG${i}_${j} LPKG${i} LPKG${j} ${coupling}`)
+        stamps.push({
+          card: `KPKG${i}_${j} LPKG${i} LPKG${j} ${coupling}`,
+          pins: [i, j],
+        })
       const halfMutualCapacitanceFarads =
         -matrices.C[i][j] / PI_SECTION_SHUNT_COUNT
       if (!(halfMutualCapacitanceFarads > 0)) continue
-      elements.push(
-        `CPKG${i}_${j}a ${terminals[i]} ${terminals[j]} ${halfMutualCapacitanceFarads}`,
-        `CPKG${i}_${j}b ${die[i]} ${die[j]} ${halfMutualCapacitanceFarads}`,
+      stamps.push(
+        {
+          card: `CPKG${i}_${j}a ${terminals[i]} ${terminals[j]} ${halfMutualCapacitanceFarads}`,
+          pins: [i, j],
+        },
+        {
+          card: `CPKG${i}_${j}b ${die[i]} ${die[j]} ${halfMutualCapacitanceFarads}`,
+          pins: [i, j],
+        },
       )
     }
   }
-  return elements
+  return stamps
+}
+
+/**
+ * N identical balls for matrix pin a. The matrix describes one ball and its
+ * neighbours; the other N - 1 balls sit beside their own neighbours, which the
+ * matrix does not list. So only the described ball keeps the mutual R, L and C
+ * terms. The N - 1 uncoupled copies (self R, L and reference shunt C) are in
+ * parallel with each other and reduce exactly to one sibling branch:
+ * R/(N-1), L/(N-1) and (N-1) times the shunt C.
+ *
+ * With Z = R_aa + sL_aa and z_aj = R_aj + sL_aj, the N balls together give
+ *   V_a = (Z/N) I_a + sum_j (z_aj/N) I_j
+ *   V_j = (z_ja/N) I_a + sum_k (z_jk - (1 - 1/N) z_ja z_ak / Z) I_k
+ * The self impedance and every mutual term are divided by N, and each
+ * neighbour's own terms lose (1 - 1/N) z_ja z_ak / Z. That last term is not a
+ * constant R + sL unless the pin is lossless, which is why the sibling branch is
+ * stamped instead of a rewritten matrix. A pin with zero self R and L has no
+ * sibling: N parallel shorts are one short.
+ */
+function parallelBallCards({
+  index,
+  matrices,
+  terminal,
+  die,
+  ground,
+  ballCount,
+}: {
+  index: number
+  matrices: Pick<ReducedPackageMatrices, "R" | "L" | "C">
+  terminal: string
+  die: string
+  ground: string
+  ballCount: number
+}): string[] {
+  const siblings = ballCount - 1
+  if (siblings === 0) return []
+  const resistanceOhms = matrices.R[index][index] / siblings
+  const inductanceHenries = matrices.L[index][index] / siblings
+  const cards: string[] = []
+  let node = terminal
+  if (resistanceOhms > 0) {
+    let next = die
+    if (inductanceHenries > 0) next = `PKGB${index}`
+    cards.push(`RPKGB${index} ${node} ${next} ${resistanceOhms}`)
+    node = next
+  }
+  if (inductanceHenries > 0)
+    cards.push(`LPKGB${index} ${node} ${die} ${inductanceHenries}`)
+  const halfShuntCapacitanceFarads =
+    (sumReferenceCapacitance(matrices.C[index]) * siblings) /
+    PI_SECTION_SHUNT_COUNT
+  if (halfShuntCapacitanceFarads > 0)
+    cards.push(
+      `CPKGB${index}a ${terminal} ${ground} ${halfShuntCapacitanceFarads}`,
+      `CPKGB${index}b ${die} ${ground} ${halfShuntCapacitanceFarads}`,
+    )
+  return cards
 }

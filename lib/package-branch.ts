@@ -24,6 +24,7 @@ export function buildPackageBranch({
   terms,
   coupled,
   railVoltageVolts,
+  ballCount = 1,
 }: {
   terminal: string
   packagePinName: string
@@ -32,6 +33,8 @@ export function buildPackageBranch({
   terms: PinPackageTerms | undefined
   coupled?: CoupledPackageModel
   railVoltageVolts?: number
+  /** Identical balls in parallel: a scalar branch takes R/N, L/N and N times C. */
+  ballCount?: number
 }): PackageBranch {
   const elements: string[] = []
   const matrixIndex = coupled?.activePins.indexOf(matrixPinName)
@@ -62,9 +65,9 @@ export function buildPackageBranch({
         "invalid_package",
         `${packagePinName}: complete nonnegative vendor package R/L/C required`,
       )
-    const { inductanceHenries } = terms
-    resistanceOhms = terms.resistanceOhms
-    capacitanceFarads = terms.capacitanceFarads
+    const inductanceHenries = terms.inductanceHenries / ballCount
+    resistanceOhms = terms.resistanceOhms / ballCount
+    capacitanceFarads = terms.capacitanceFarads * ballCount
     let prefix = `PKG`
     if (coupled) prefix = `PKGU`
     if (resistanceOhms > 0) {

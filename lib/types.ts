@@ -199,7 +199,21 @@ export interface IbisModelDefinition {
   references?: Record<string, IbisReferencePorts>
   corner: IbisCorner
   packagePolicy: "vendor" | "omit"
+  /**
+   * How die rails connect under packagePolicy="vendor". "ideal-bias" (default)
+   * pins each die rail behind a resistive package branch with an ideal VDIE
+   * source. "package" emits no die bias sources: every die rail reaches the
+   * board only through its package R/L/C, so the rails move with switching
+   * current. Rail ports without a mapped physical pin stay direct terminals.
+   */
+  packageDieRails?: IbisPackageDieRails
+  /**
+   * Physical rail pin name -> number N >= 1 of identical package balls the pin
+   * stands for. The pin's package branch becomes N balls in parallel.
+   */
+  packageBallCounts?: Record<string, number>
 }
+export type IbisPackageDieRails = "ideal-bias" | "package"
 export type IbisPinRunState =
   | { mode: "input" }
   | { mode: "output"; enabled: boolean }
@@ -235,6 +249,7 @@ export interface IbisConversionMetadata {
     }>
   }
   switchingTails?: WaveformTailTruncation[]
+  packageRails?: IbisPackageRails
   differentialPins: IbisComponent["differentialPins"]
   pins: Array<{
     physicalPin: string
@@ -252,6 +267,48 @@ export interface IbisConversionMetadata {
     stimulusHash?: string
   }>
 }
+/** IBIS rail roles a reference port can serve for one buffer. */
+export type IbisRailRole = keyof IbisReferencePorts
+
+/** One reference rail port of the converted subcircuit and the package branch feeding its die rail. */
+export interface IbisPackageRailPin {
+  port: string
+  /** Subcircuit terminal of this port, e.g. REF0. */
+  subcircuitPort: string
+  /** Physical [Pin] name; absent when the port maps no physical pin and is a direct terminal. */
+  physicalPin?: string
+  roles: IbisRailRole[]
+  /** Buffer instances (XBUF<i>) that use this rail. */
+  buffers: string[]
+  /** Subcircuit node where the package branch starts. */
+  boardNode: string
+  /** Die-side node the buffers connect to. */
+  dieNode: string
+  /** Pin whose package branch carries this rail: itself, or the matrix pin of a merged bus. */
+  branchPin?: string
+  ballCount: number
+  /** Names of the SPICE elements of the branch: series, shunts, couplings and die bias. */
+  packageElements: string[]
+  /** The ideal VDIE source pinning the die rail, when packageDieRails is "ideal-bias". */
+  dieBiasSource?: string
+}
+
+/** Die-side rail nodes of one buffer instance. */
+export interface IbisBufferDieRails {
+  instance: string
+  port: string
+  physicalPin: string
+  /** Node of each rail role inside the subcircuit. */
+  nodes: ResolvedIbisReferencePorts
+}
+
+/** Structured package rail data so callers never parse SPICE text. */
+export interface IbisPackageRails {
+  dieRails: IbisPackageDieRails
+  railPins: IbisPackageRailPin[]
+  buffers: IbisBufferDieRails[]
+}
+
 export interface ConvertedGeneralIbisComponent extends ConvertedIbisComponent {
   metadata: IbisConversionMetadata
 }
