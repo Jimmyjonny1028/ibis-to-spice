@@ -349,50 +349,102 @@ function comparePinPackageTerms({
   }
   return differences;
 }
-function buildCoupledPackageSpiceElements({
+function buildCoupledPackageSpiceElements(args) {
+  return buildCoupledPackageStamps(args).map((stamp) => stamp.card);
+}
+function buildCoupledPackageStamps({
   matrices,
   terminals,
   die,
-  ground
+  ground,
+  ballCounts = []
 }) {
-  const elements = [];
+  const stamps = [];
   for (let i = 0; i < terminals.length; i++) {
+    const own = (card) => stamps.push({ card, pins: [i] });
     let node = `PKGS${i}`;
-    elements.push(`VPKGS${i} ${terminals[i]} ${node} 0`);
+    own(`VPKGS${i} ${terminals[i]} ${node} 0`);
     if (matrices.R[i][i] > 0) {
-      elements.push(`RPKG${i} ${node} PKGR${i} ${matrices.R[i][i]}`);
+      own(`RPKG${i} ${node} PKGR${i} ${matrices.R[i][i]}`);
       node = `PKGR${i}`;
     }
     for (let j = 0; j < terminals.length; j++) {
       if (i === j || matrices.R[i][j] === 0) continue;
       const next = `PKGR${i}_${j}`;
-      elements.push(
-        `HPKG${i}_${j} ${node} ${next} VPKGS${j} ${matrices.R[i][j]}`
-      );
+      stamps.push({
+        card: `HPKG${i}_${j} ${node} ${next} VPKGS${j} ${matrices.R[i][j]}`,
+        pins: [i, j]
+      });
       node = next;
     }
-    elements.push(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`);
+    own(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`);
     const shuntCapacitanceFarads = sumReferenceCapacitance(matrices.C[i]);
     if (shuntCapacitanceFarads > 0) {
       const halfShuntCapacitanceFarads = shuntCapacitanceFarads / PI_SECTION_SHUNT_COUNT;
-      elements.push(
-        `CPKG${i}a ${terminals[i]} ${ground} ${halfShuntCapacitanceFarads}`,
-        `CPKG${i}b ${die[i]} ${ground} ${halfShuntCapacitanceFarads}`
-      );
+      own(`CPKG${i}a ${terminals[i]} ${ground} ${halfShuntCapacitanceFarads}`);
+      own(`CPKG${i}b ${die[i]} ${ground} ${halfShuntCapacitanceFarads}`);
     }
+    for (const card of parallelBallCards({
+      index: i,
+      matrices,
+      terminal: terminals[i],
+      die: die[i],
+      ground,
+      ballCount: ballCounts[i] || 1
+    }))
+      own(card);
     for (let j = i + 1; j < terminals.length; j++) {
       const coupling = matrices.L[i][j] / Math.sqrt(matrices.L[i][i] * matrices.L[j][j]);
       if (coupling !== 0)
-        elements.push(`KPKG${i}_${j} LPKG${i} LPKG${j} ${coupling}`);
+        stamps.push({
+          card: `KPKG${i}_${j} LPKG${i} LPKG${j} ${coupling}`,
+          pins: [i, j]
+        });
       const halfMutualCapacitanceFarads = -matrices.C[i][j] / PI_SECTION_SHUNT_COUNT;
       if (!(halfMutualCapacitanceFarads > 0)) continue;
-      elements.push(
-        `CPKG${i}_${j}a ${terminals[i]} ${terminals[j]} ${halfMutualCapacitanceFarads}`,
-        `CPKG${i}_${j}b ${die[i]} ${die[j]} ${halfMutualCapacitanceFarads}`
+      stamps.push(
+        {
+          card: `CPKG${i}_${j}a ${terminals[i]} ${terminals[j]} ${halfMutualCapacitanceFarads}`,
+          pins: [i, j]
+        },
+        {
+          card: `CPKG${i}_${j}b ${die[i]} ${die[j]} ${halfMutualCapacitanceFarads}`,
+          pins: [i, j]
+        }
       );
     }
   }
-  return elements;
+  return stamps;
+}
+function parallelBallCards({
+  index,
+  matrices,
+  terminal,
+  die,
+  ground,
+  ballCount
+}) {
+  const siblings = ballCount - 1;
+  if (siblings === 0) return [];
+  const resistanceOhms = matrices.R[index][index] / siblings;
+  const inductanceHenries = matrices.L[index][index] / siblings;
+  const cards = [];
+  let node = terminal;
+  if (resistanceOhms > 0) {
+    let next = die;
+    if (inductanceHenries > 0) next = `PKGB${index}`;
+    cards.push(`RPKGB${index} ${node} ${next} ${resistanceOhms}`);
+    node = next;
+  }
+  if (inductanceHenries > 0)
+    cards.push(`LPKGB${index} ${node} ${die} ${inductanceHenries}`);
+  const halfShuntCapacitanceFarads = sumReferenceCapacitance(matrices.C[index]) * siblings / PI_SECTION_SHUNT_COUNT;
+  if (halfShuntCapacitanceFarads > 0)
+    cards.push(
+      `CPKGB${index}a ${terminal} ${ground} ${halfShuntCapacitanceFarads}`,
+      `CPKGB${index}b ${die} ${ground} ${halfShuntCapacitanceFarads}`
+    );
+  return cards;
 }
 
 // lib/package-branch.ts
@@ -403,7 +455,8 @@ function buildPackageBranch({
   index,
   terms,
   coupled,
-  railVoltageVolts
+  railVoltageVolts,
+  ballCount = 1
 }) {
   const elements = [];
   const matrixIndex = coupled?.activePins.indexOf(matrixPinName);
@@ -428,9 +481,9 @@ function buildPackageBranch({
         "invalid_package",
         `${packagePinName}: complete nonnegative vendor package R/L/C required`
       );
-    const { inductanceHenries } = terms;
-    resistanceOhms = terms.resistanceOhms;
-    capacitanceFarads = terms.capacitanceFarads;
+    const inductanceHenries = terms.inductanceHenries / ballCount;
+    resistanceOhms = terms.resistanceOhms / ballCount;
+    capacitanceFarads = terms.capacitanceFarads * ballCount;
     let prefix = `PKG`;
     if (coupled) prefix = `PKGU`;
     if (resistanceOhms > 0) {
@@ -507,6 +560,12 @@ function resolveRailReferences({
 }
 
 // lib/package-network.ts
+function packageBranchKey({
+  packagePinName,
+  coupled
+}) {
+  return coupled?.mergedPins[packagePinName] || packagePinName;
+}
 function resolvePackageTerminals(mapping, mappedPins) {
   return Object.entries(mapping).map(([boardSpiceNode, port]) => {
     const terms = mappedPins.find((pin) => pin.port === port);
@@ -522,7 +581,9 @@ function buildPackageNetwork({
   terminals,
   coupled,
   component,
-  references
+  references,
+  dieRails,
+  ballCounts
 }) {
   const branches = /* @__PURE__ */ new Map();
   const dieSpiceNodes = /* @__PURE__ */ new Map();
@@ -534,7 +595,7 @@ function buildPackageNetwork({
       dieSpiceNodes.set(port, boardSpiceNode);
       continue;
     }
-    const matrixPinName = coupled?.mergedPins[packagePinName] || packagePinName;
+    const matrixPinName = packageBranchKey({ packagePinName, coupled });
     const railVoltageVolts = references.get(port)?.voltageVolts;
     const previous = mergedVoltages.get(matrixPinName);
     if (railVoltageVolts !== void 0) {
@@ -549,6 +610,8 @@ function buildPackageNetwork({
     const canonicalTerminal = terminals.find(
       (entry) => entry.packagePinName === matrixPinName
     );
+    let dieBiasVolts = railVoltageVolts;
+    if (dieRails === "package") dieBiasVolts = void 0;
     const branch = buildPackageBranch({
       terminal: canonicalTerminal?.boardSpiceNode || boardSpiceNode,
       packagePinName: canonicalTerminal?.packagePinName || packagePinName,
@@ -556,16 +619,16 @@ function buildPackageNetwork({
       matrixPinName,
       terms: canonicalTerminal?.terms || terminal.terms,
       coupled,
-      railVoltageVolts
+      railVoltageVolts: dieBiasVolts,
+      ballCount: ballCounts.get(matrixPinName)
     });
     branches.set(matrixPinName, branch);
-    elements.push(...branch.elements);
+    for (const card of branch.elements)
+      elements.push({ card, branches: [matrixPinName] });
   }
   for (const { port, packagePinName } of terminals) {
     if (packagePinName === void 0) continue;
-    const branch = branches.get(
-      coupled?.mergedPins[packagePinName] || packagePinName
-    );
+    const branch = branches.get(packageBranchKey({ packagePinName, coupled }));
     if (!branch)
       throw new IbisError(
         "invalid_package",
@@ -586,7 +649,8 @@ function buildPackageCapacitances({
   network,
   pins,
   coupled,
-  railReferences
+  railReferences,
+  ballCounts
 }) {
   const { dieSpiceNodes, branches } = network;
   const ground = resolveCapacitanceGround(
@@ -612,8 +676,14 @@ function buildPackageCapacitances({
     if (coupled) prefix = "CPKGU";
     const halfCapacitanceFarads = branch.capacitanceFarads / PI_SECTION_SHUNT_COUNT;
     elements.push(
-      `${prefix}${index}a ${branch.boardSpiceNode} ${reference} ${halfCapacitanceFarads}`,
-      `${prefix}${index}b ${branch.seriesEndSpiceNode} ${reference} ${halfCapacitanceFarads}`
+      {
+        card: `${prefix}${index}a ${branch.boardSpiceNode} ${reference} ${halfCapacitanceFarads}`,
+        branches: [packagePinName]
+      },
+      {
+        card: `${prefix}${index}b ${branch.seriesEndSpiceNode} ${reference} ${halfCapacitanceFarads}`,
+        branches: [packagePinName]
+      }
     );
   }
   if (!coupled) return elements;
@@ -626,19 +696,46 @@ function buildPackageCapacitances({
       );
     return branch;
   });
+  const matrixStamps = buildCoupledPackageStamps({
+    matrices: coupled,
+    terminals: matrixBranches.map((branch) => branch.boardSpiceNode),
+    die: matrixBranches.map((branch) => branch.seriesEndSpiceNode),
+    ground,
+    ballCounts: coupled.activePins.map((pin) => ballCounts.get(pin) || 1)
+  });
   return [
     ...elements,
-    ...buildCoupledPackageSpiceElements({
-      matrices: coupled,
-      terminals: matrixBranches.map((branch) => branch.boardSpiceNode),
-      die: matrixBranches.map((branch) => branch.seriesEndSpiceNode),
-      ground
-    })
+    ...matrixStamps.map(({ card, pins: matrixPins }) => ({
+      card,
+      branches: matrixPins.map((index) => coupled.activePins[index])
+    }))
   ];
+}
+function resolveBranchBallCounts({
+  terminals,
+  coupled,
+  ballCounts
+}) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const { packagePinName } of terminals) {
+    if (packagePinName === void 0) continue;
+    const count = ballCounts[packagePinName];
+    if (count === void 0) continue;
+    const key = packageBranchKey({ packagePinName, coupled });
+    const previous = counts.get(key);
+    if (previous !== void 0 && previous !== count)
+      throw new IbisError(
+        "invalid_ball_count",
+        `${packagePinName}: ball count ${count} differs from ${previous} on the shared package branch ${key}`
+      );
+    counts.set(key, count);
+  }
+  return counts;
 }
 
 // lib/package-conversion.ts
 var PACKAGE_WARNING = "Vendor package parasitics applied. Die voltage sources bias rail branches with DC resistance.";
+var PACKAGE_DIE_RAIL_WARNING = "Vendor package parasitics applied. Die rails reach the board only through their package branches; no ideal die bias sources.";
 var COUPLED_PACKAGE_WARNING = [
   "Coupled package: zero series current and floating capacitance at unused pins.",
   "One lumped pi section represents each matrix pin.",
@@ -666,7 +763,9 @@ function buildExtendedPackage({
   document,
   buffers,
   corner,
-  sourceLabel
+  sourceLabel,
+  dieRails,
+  ballCounts
 }) {
   const terminals = resolvePackageTerminals(
     mapping,
@@ -685,11 +784,18 @@ function buildExtendedPackage({
     buffers,
     corner
   });
+  const branchBallCounts = resolveBranchBallCounts({
+    terminals,
+    coupled,
+    ballCounts
+  });
   const network = buildPackageNetwork({
     terminals,
     coupled,
     component,
-    references: railReferences
+    references: railReferences,
+    dieRails,
+    ballCounts: branchBallCounts
   });
   const elements = [
     ...network.elements,
@@ -698,14 +804,19 @@ function buildExtendedPackage({
       network,
       pins: metadata.pins,
       coupled,
-      railReferences
+      railReferences,
+      ballCounts: branchBallCounts
     })
   ];
   const result = {
     dieNodes: network.dieSpiceNodes,
     elements,
+    terminals,
+    network,
+    coupled,
+    ballCounts: branchBallCounts,
     data: metadata.packageData,
-    warnings: [PACKAGE_WARNING]
+    warnings: [packageWarning(dieRails)]
   };
   if (!coupled) return result;
   return {
@@ -737,6 +848,139 @@ function buildExtendedPackage({
         sourceSha256: metadata.sourceSha256
       })
     ]
+  };
+}
+function packageWarning(dieRails) {
+  if (dieRails === "package") return PACKAGE_DIE_RAIL_WARNING;
+  return PACKAGE_WARNING;
+}
+
+// lib/package-rail-metadata.ts
+var RAIL_ROLES = [
+  "pullup",
+  "pulldown",
+  "powerClamp",
+  "groundClamp",
+  "external"
+];
+function describePackageRails({
+  rails,
+  pins,
+  mappedPins,
+  extendedPackage,
+  dieRails,
+  ballCounts
+}) {
+  const dieNode = (port) => extendedPackage?.dieNodes.get(port) || `REF${rails.indexOf(port)}`;
+  const railPins = rails.map((port, index) => {
+    const subcircuitPort = `REF${index}`;
+    const railPin = {
+      port,
+      subcircuitPort,
+      roles: RAIL_ROLES.filter(
+        (role) => pins.some((pin) => pin.references[role] === port)
+      ),
+      buffers: pins.flatMap((pin, i) => {
+        if (!Object.values(pin.references).includes(port)) return [];
+        return [`XBUF${i}`];
+      }),
+      boardNode: subcircuitPort,
+      dieNode: dieNode(port),
+      ballCount: 1,
+      packageElements: []
+    };
+    const physicalPin = mappedPins.find((pin) => pin.port === port)?.physicalPin;
+    if (physicalPin === void 0) return railPin;
+    railPin.physicalPin = physicalPin;
+    railPin.ballCount = ballCounts[physicalPin] || 1;
+    if (!extendedPackage) return railPin;
+    return withPackageBranch({ railPin, physicalPin, extendedPackage });
+  });
+  return {
+    dieRails,
+    railPins,
+    buffers: pins.map((pin, i) => {
+      const nodes = {
+        pullup: dieNode(pin.references.pullup),
+        pulldown: dieNode(pin.references.pulldown),
+        powerClamp: dieNode(pin.references.powerClamp),
+        groundClamp: dieNode(pin.references.groundClamp)
+      };
+      if (pin.references.external !== void 0)
+        nodes.external = dieNode(pin.references.external);
+      return {
+        instance: `XBUF${i}`,
+        port: pin.port,
+        physicalPin: pin.physicalPin,
+        nodes
+      };
+    })
+  };
+}
+function withPackageBranch({
+  railPin,
+  physicalPin,
+  extendedPackage
+}) {
+  const { network, coupled, elements } = extendedPackage;
+  const branchPin = packageBranchKey({ packagePinName: physicalPin, coupled });
+  const branch = network.branches.get(branchPin);
+  if (!branch) return railPin;
+  const packageElements = elements.filter((stamp) => stamp.branches.includes(branchPin)).map(({ card }) => card.slice(0, card.indexOf(" ")));
+  const described = {
+    ...railPin,
+    branchPin,
+    boardNode: branch.boardSpiceNode,
+    ballCount: extendedPackage.ballCounts.get(branchPin) || 1,
+    packageElements
+  };
+  const dieBiasSource = packageElements.find(
+    (name) => name.startsWith("VDIE")
+  );
+  if (dieBiasSource !== void 0) described.dieBiasSource = dieBiasSource;
+  return described;
+}
+
+// lib/package-rail-options.ts
+function resolvePackageRailOptions({
+  definition,
+  packageData
+}) {
+  const dieRails = definition.packageDieRails || "ideal-bias";
+  if (dieRails !== "ideal-bias" && dieRails !== "package")
+    throw new IbisError(
+      "invalid_die_rails",
+      `packageDieRails must be "ideal-bias" or "package", not ${String(dieRails)}`
+    );
+  const ballCounts = definition.packageBallCounts || {};
+  const entries = Object.entries(ballCounts).sort(
+    ([a], [b]) => a.localeCompare(b)
+  );
+  for (const [physicalPin, count] of entries) {
+    if (!Number.isSafeInteger(count) || count < 1)
+      throw new IbisError(
+        "invalid_ball_count",
+        `${physicalPin}: ball count must be a positive integer, not ${count}`
+      );
+    const port = definition.pinMap[physicalPin];
+    const stamped = packageData.mappedPins.find((pin) => pin.port === port);
+    if (stamped?.role !== "reference")
+      throw new IbisError(
+        "invalid_ball_count",
+        `${physicalPin}: ball counts apply to mapped power, ground or reference rail pins`
+      );
+    if (stamped.physicalPin !== physicalPin)
+      throw new IbisError(
+        "invalid_ball_count",
+        `${physicalPin}: port ${port} uses the package of pin ${stamped.physicalPin}; give its ball count there`
+      );
+  }
+  const isDefault = dieRails === "ideal-bias" && entries.every(([, count]) => count === 1);
+  return {
+    dieRails,
+    ballCounts,
+    isDefault,
+    identity: { dieRails, ballCounts: entries }
   };
 }
 
@@ -1265,9 +1509,12 @@ function convertIbisModelToSpice(input, definition, run, options = {}) {
   rails.forEach((port, i) => {
     mapping[`REF${i}`] = port;
   });
+  const railOptions = resolvePackageRailOptions({ definition, packageData });
   const usesExtendedPackage = definition.packagePolicy === "vendor" && !usesSignalSeriesOnly(packageData);
   const identityMetadata = usesExtendedPackage ? { ...metadata, packagePolicy: "omit", omissions: [PACKAGE_OMISSION] } : metadata;
-  const name = `IBIS_${sourceHash(JSON.stringify([identityMetadata, schedules, duration])).slice(0, 20)}`;
+  const identity = [identityMetadata, schedules, duration];
+  if (railOptions.isDefault === false) identity.push(railOptions.identity);
+  const name = `IBIS_${sourceHash(JSON.stringify(identity)).slice(0, 20)}`;
   const extendedPackage = usesExtendedPackage ? buildExtendedPackage({
     mapping,
     metadata,
@@ -1275,7 +1522,9 @@ function convertIbisModelToSpice(input, definition, run, options = {}) {
     document,
     buffers: convertedBuffers,
     corner: definition.corner,
-    sourceLabel: options.sourceLabel || definition.source.file || definition.source.url || "(inline IBIS)"
+    sourceLabel: options.sourceLabel || definition.source.file || definition.source.url || "(inline IBIS)",
+    dieRails: railOptions.dieRails,
+    ballCounts: railOptions.ballCounts
   }) : void 0;
   const refNode = (port) => extendedPackage?.dieNodes.get(port) || `REF${rails.indexOf(port)}`;
   const tails = [];
@@ -1325,12 +1574,14 @@ function convertIbisModelToSpice(input, definition, run, options = {}) {
       `XBUF${i} ${die} ${[pin.references.pullup, pin.references.pulldown, pin.references.powerClamp, pin.references.groundClamp, ...pin.references.external ? [pin.references.external] : []].map(refNode).join(" ")}${schedule ? ` KU${i} KD${i}` : ""} ${bufferName}`
     );
   }
-  if (extendedPackage) lines.push(...extendedPackage.elements);
+  if (extendedPackage)
+    lines.push(...extendedPackage.elements.map((stamp) => stamp.card));
   lines.push(`.ends ${name}`);
   const warnings = [...omissions];
   if (tails.length) warnings.push(SETTLED_TAIL_WARNING);
   if (extendedPackage) warnings.push(...extendedPackage.warnings);
-  else if (definition.packagePolicy === "vendor") warnings.push(PACKAGE_WARNING);
+  else if (definition.packagePolicy === "vendor")
+    warnings.push(packageWarning(railOptions.dieRails));
   return {
     source: [...lines, ...buffers].join("\n") + "\n",
     spicePinMapping: mapping,
@@ -1339,7 +1590,15 @@ function convertIbisModelToSpice(input, definition, run, options = {}) {
     metadata: {
       ...metadata,
       packageData: extendedPackage?.data || metadata.packageData,
-      ...tails.length ? { switchingTails: tails } : {}
+      ...tails.length ? { switchingTails: tails } : {},
+      packageRails: describePackageRails({
+        rails,
+        pins,
+        mappedPins: packageData.mappedPins,
+        extendedPackage,
+        dieRails: railOptions.dieRails,
+        ballCounts: railOptions.ballCounts
+      })
     }
   };
 }

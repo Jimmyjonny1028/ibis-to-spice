@@ -63,13 +63,17 @@ declare function resolveCoupledPackage({ document, component, pins, }: {
  * Board-to-die currents define the signs of R and mutual L. Self resistors plus
  * CCVS terms realize the entire R matrix; signed K realizes L. Maxwell C is split
  * equally at board/die ends as one lumped pi section, relative to ideal die ground.
+ * `ballCounts[i]` is the number of identical balls matrix pin i stands for.
  */
-declare function buildCoupledPackageSpiceElements({ matrices, terminals, die, ground, }: {
+declare function buildCoupledPackageSpiceElements(args: CoupledPackageStampInput): string[];
+/** Matrices, board and die nodes, shunt reference and ball counts of a coupled package. */
+interface CoupledPackageStampInput {
     matrices: Pick<ReducedPackageMatrices, "R" | "L" | "C">;
     terminals: string[];
     die: string[];
     ground: string;
-}): string[];
+    ballCounts?: number[];
+}
 
 /** Time in seconds and measured pullup and pulldown coefficients. */
 type SwitchingCoefficientSamples = Array<[
@@ -276,7 +280,21 @@ interface IbisModelDefinition {
     references?: Record<string, IbisReferencePorts>;
     corner: IbisCorner;
     packagePolicy: "vendor" | "omit";
+    /**
+     * How die rails connect under packagePolicy="vendor". "ideal-bias" (default)
+     * pins each die rail behind a resistive package branch with an ideal VDIE
+     * source. "package" emits no die bias sources: every die rail reaches the
+     * board only through its package R/L/C, so the rails move with switching
+     * current. Rail ports without a mapped physical pin stay direct terminals.
+     */
+    packageDieRails?: IbisPackageDieRails;
+    /**
+     * Physical rail pin name -> number N >= 1 of identical package balls the pin
+     * stands for. The pin's package branch becomes N balls in parallel.
+     */
+    packageBallCounts?: Record<string, number>;
 }
+type IbisPackageDieRails = "ideal-bias" | "package";
 type IbisPinRunState = {
     mode: "input";
 } | {
@@ -319,6 +337,7 @@ interface IbisConversionMetadata {
         }>;
     };
     switchingTails?: WaveformTailTruncation[];
+    packageRails?: IbisPackageRails;
     differentialPins: IbisComponent["differentialPins"];
     pins: Array<{
         physicalPin: string;
@@ -335,6 +354,44 @@ interface IbisConversionMetadata {
         references: ResolvedIbisReferencePorts;
         stimulusHash?: string;
     }>;
+}
+/** IBIS rail roles a reference port can serve for one buffer. */
+type IbisRailRole = keyof IbisReferencePorts;
+/** One reference rail port of the converted subcircuit and the package branch feeding its die rail. */
+interface IbisPackageRailPin {
+    port: string;
+    /** Subcircuit terminal of this port, e.g. REF0. */
+    subcircuitPort: string;
+    /** Physical [Pin] name; absent when the port maps no physical pin and is a direct terminal. */
+    physicalPin?: string;
+    roles: IbisRailRole[];
+    /** Buffer instances (XBUF<i>) that use this rail. */
+    buffers: string[];
+    /** Subcircuit node where the package branch starts. */
+    boardNode: string;
+    /** Die-side node the buffers connect to. */
+    dieNode: string;
+    /** Pin whose package branch carries this rail: itself, or the matrix pin of a merged bus. */
+    branchPin?: string;
+    ballCount: number;
+    /** Names of the SPICE elements of the branch: series, shunts, couplings and die bias. */
+    packageElements: string[];
+    /** The ideal VDIE source pinning the die rail, when packageDieRails is "ideal-bias". */
+    dieBiasSource?: string;
+}
+/** Die-side rail nodes of one buffer instance. */
+interface IbisBufferDieRails {
+    instance: string;
+    port: string;
+    physicalPin: string;
+    /** Node of each rail role inside the subcircuit. */
+    nodes: ResolvedIbisReferencePorts;
+}
+/** Structured package rail data so callers never parse SPICE text. */
+interface IbisPackageRails {
+    dieRails: IbisPackageDieRails;
+    railPins: IbisPackageRailPin[];
+    buffers: IbisBufferDieRails[];
 }
 interface ConvertedGeneralIbisComponent extends ConvertedIbisComponent {
     metadata: IbisConversionMetadata;
@@ -460,4 +517,4 @@ declare function resolveIbisReferences({ component, pin, pinToSourcePort, explic
     };
 }): ResolvedIbisReferencePorts;
 
-export { CONVERTER_VERSION, type ConvertedBuffer, type ConvertedGeneralIbisComponent, type ConvertedIbisComponent, type CoupledPackageModel, IBIS_REFERENCE_ERROR_CODES, type IbisBitsStimulus, type IbisBuffer, type IbisClock, type IbisComponent, type IbisConversionMetadata, type IbisCorner, type IbisDocument, IbisError, type IbisFetch, type IbisModelConfig, type IbisModelConversionOptions, type IbisModelDefinition, type IbisPackagePin, type IbisPinBinding, type IbisPinRunState, type IbisRamp, type IbisRampRatio, type IbisRange, IbisReferenceError, type IbisReferencePorts, type IbisReferenceVoltages, type IbisRunConfig, type IbisSource, type IbisTable, type IbisTimeInput, type IbisWaveform, type LogicalSchedule, type LogicalTransition, type PackageModel, type ResolvedIbisReferencePorts, type WaveformTailTruncation, bitWeights, bufferTables, buildCoupledPackageSpiceElements, clockWeights, convertIbisBuffer, convertIbisComponentToSpice, convertIbisModelToSpice, cornerValue, createIbisModelResolver, formatCapacitanceSignWarnings, ibisNumber, ibisTimeSeconds, interpolate, loadIbisDefinitionSource, loadIbisSource, logicalBitSchedule, parseIbis, reducePackageMatrices, resolveCoupledPackage, resolveIbisModel, resolveIbisReferenceVoltages, resolveIbisReferences, seconds, sourceHash, spiceNumber, switchingWeights };
+export { CONVERTER_VERSION, type ConvertedBuffer, type ConvertedGeneralIbisComponent, type ConvertedIbisComponent, type CoupledPackageModel, IBIS_REFERENCE_ERROR_CODES, type IbisBitsStimulus, type IbisBuffer, type IbisBufferDieRails, type IbisClock, type IbisComponent, type IbisConversionMetadata, type IbisCorner, type IbisDocument, IbisError, type IbisFetch, type IbisModelConfig, type IbisModelConversionOptions, type IbisModelDefinition, type IbisPackageDieRails, type IbisPackagePin, type IbisPackageRailPin, type IbisPackageRails, type IbisPinBinding, type IbisPinRunState, type IbisRailRole, type IbisRamp, type IbisRampRatio, type IbisRange, IbisReferenceError, type IbisReferencePorts, type IbisReferenceVoltages, type IbisRunConfig, type IbisSource, type IbisTable, type IbisTimeInput, type IbisWaveform, type LogicalSchedule, type LogicalTransition, type PackageModel, type ResolvedIbisReferencePorts, type WaveformTailTruncation, bitWeights, bufferTables, buildCoupledPackageSpiceElements, clockWeights, convertIbisBuffer, convertIbisComponentToSpice, convertIbisModelToSpice, cornerValue, createIbisModelResolver, formatCapacitanceSignWarnings, ibisNumber, ibisTimeSeconds, interpolate, loadIbisDefinitionSource, loadIbisSource, logicalBitSchedule, parseIbis, reducePackageMatrices, resolveCoupledPackage, resolveIbisModel, resolveIbisReferenceVoltages, resolveIbisReferences, seconds, sourceHash, spiceNumber, switchingWeights };

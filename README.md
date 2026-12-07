@@ -106,9 +106,40 @@ Every modeled signal requires a compatible fixed run state. Enabled output requi
 
 Supported selected models are table-based `Input`, `Output`, `I/O` and `3-state`, with clamp I/V tables, `C_comp`, explicit corners and lumped package R/L/C. Actual output transitions require two independent resistive V/T fixtures per edge. The converter derives switching weights from those tables, clamps, capacitance and fixture currents; the PWL sources control weights, never force output-pad voltages.
 
-`packagePolicy: "vendor"` stamps scalar signal and supply/reference R/L/C. Shunt capacitance splits equally between the board and die ends of each branch. A rail with nonzero DC resistance gets a nominal die bias when IBIS declares one. A lossless rail uses the board bias.
+`packagePolicy: "vendor"` stamps scalar signal and supply/reference R/L/C. Shunt capacitance splits equally between the board and die ends of each branch. A rail with nonzero DC resistance gets a nominal die bias (`VDIE`) when IBIS declares one, unless `packageDieRails: "package"` is set. A lossless rail uses the board bias.
 
 For a local `[Define Package Model]`, the converter reads full, banded or sparse R/L/C matrices in `[Pin Numbers]` order. The R/L series paths of unused pins are open. Capacitance on unused floating pins is eliminated with a charge-conserving Schur complement. Pins outside the matrix use scalar data or share the branch of a merged rail bus. Callers connect merged rail terminals to the same board net. The result records the reduced matrices and reports any conversion of positive coupling magnitudes to Maxwell signs. `parseIbis(source).getPackageModel(name)` returns the declared matrices and pins on demand. External package files and distributed package sections are outside this scope.
+
+### Package die rails and parallel balls
+
+Simultaneous switching noise (SSN) is the dip of a chip's internal (die) supply and the rise of its die ground when many outputs switch at once: the supply current changes quickly through the package inductance between the board and the die. Two optional definition fields let callers model it without editing SPICE text. Both default to today's output, byte for byte.
+
+| Field | Type | Default | Effect under `packagePolicy: "vendor"` |
+|---|---|---|---|
+| `packageDieRails` | `"ideal-bias" \| "package"` | `"ideal-bias"` | `"package"` emits no `VDIE` sources. Every die pullup, pulldown, power-clamp and ground-clamp rail reaches the board only through its package R/L/C, including a pin shared by both clamps, a merged rail bus, and zero-R, zero-L or capacitor-only branches. A rail port that maps no physical pin is a direct terminal. No die capacitance is added; callers choose it. |
+| `packageBallCounts` | `Record<physicalPin, number>` | `{}` | A mapped rail pin stands for N ≥ 1 identical balls in parallel. A scalar branch becomes R/N, L/N and N times the board-side and die-side shunt C. A matrix pin keeps its coupled branch and gains one parallel sibling branch (see below). Pins sharing one merged branch must agree. |
+
+```ts
+const result = convertIbisModelToSpice(source, {
+  ...definition,
+  packagePolicy: "vendor",
+  packageDieRails: "package",
+  packageBallCounts: { E5: 12, A1: 16 },
+}, run)
+const { railPins, buffers } = result.metadata.packageRails!
+// railPins[i]: { port, subcircuitPort: "REF0", physicalPin, roles, buffers: ["XBUF0"],
+//   boardNode, dieNode, branchPin, ballCount, packageElements: ["RPKG4", ...], dieBiasSource? }
+// buffers[i]: { instance: "XBUF0", port, physicalPin, nodes: { pullup, pulldown, powerClamp, groundClamp, external? } }
+```
+
+`metadata.packageRails` is present for every conversion. Package cards are the last cards before the component's `.ends`, so a caller can add its own die decoupling there between the reported die nodes.
+
+**Coupled matrix pins with N balls.** The matrix describes one ball and its neighbours. The other N − 1 balls sit beside their own neighbours, which the matrix does not list, so only the described ball keeps the mutual R (`H` sources), mutual L (`K`) and mutual C. The N − 1 uncoupled copies of the pin's self R, L and reference shunt C reduce exactly to one sibling branch `RPKGB`/`LPKGB`/`CPKGB` with R/(N−1), L/(N−1) and (N−1) times the shunt. With Z = R<sub>aa</sub> + sL<sub>aa</sub> and z<sub>aj</sub> = R<sub>aj</sub> + sL<sub>aj</sub>, the N balls together give
+
+- V<sub>a</sub> = (Z/N) I<sub>a</sub> + Σ<sub>j</sub> (z<sub>aj</sub>/N) I<sub>j</sub>
+- V<sub>j</sub> = (z<sub>ja</sub>/N) I<sub>a</sub> + Σ<sub>k</sub> (z<sub>jk</sub> − (1 − 1/N) z<sub>ja</sub> z<sub>ak</sub> / Z) I<sub>k</sub>
+
+So self and mutual terms divide by N (a mutual inductance M becomes M/N), and each neighbour's own terms lose (1 − 1/N) z<sub>ja</sub> z<sub>ak</sub> / Z. That last term is a constant inductance only for a lossless pin, so the sibling branch is stamped instead of a rewritten matrix. It stays passive for any N. Tests compare both reductions in ngspice AC against explicit N-copy circuits and check the lossless M/N result. A matrix pin with zero self R and L gets no sibling.
 
 `packagePolicy: "omit"` excludes the package and records its omission. Metadata keeps the declared scalar terms, using null for an unavailable value.
 
