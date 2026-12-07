@@ -12,6 +12,8 @@ export interface PackageBranch {
   seriesEndSpiceNode: string
   dieSpiceNode: string
   elements: string[]
+  resistanceOhms: number
+  ballCount: number
   capacitanceFarads: number
 }
 
@@ -43,12 +45,14 @@ export function buildPackageBranch({
   let resistanceOhms: number
   let capacitanceFarads = 0
   if (coupled && matrixIndex !== undefined && matrixIndex >= 0) {
-    if (matrixPinName !== packagePinName) {
+    resistanceOhms = coupled.R[matrixIndex][matrixIndex]
+    const hasSeriesImpedance =
+      resistanceOhms > 0 || coupled.L[matrixIndex][matrixIndex] > 0
+    if (hasSeriesImpedance && matrixPinName !== packagePinName) {
       boardSpiceNode = `PKGM${index}`
       elements.push(`VPKGM${index} ${terminal} ${boardSpiceNode} 0`)
     }
-    seriesEndSpiceNode = `PKGD${matrixIndex}`
-    resistanceOhms = coupled.R[matrixIndex][matrixIndex]
+    if (hasSeriesImpedance) seriesEndSpiceNode = `PKGD${matrixIndex}`
   } else {
     if (
       !terms ||
@@ -98,6 +102,8 @@ export function buildPackageBranch({
     seriesEndSpiceNode,
     dieSpiceNode,
     capacitanceFarads,
+    resistanceOhms,
+    ballCount,
     elements,
   }
 }

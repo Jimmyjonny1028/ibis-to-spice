@@ -1,8 +1,8 @@
 import type { ExtendedPackage } from "./package-conversion"
-import { packageBranchKey } from "./package-network"
 import type {
   IbisConversionMetadata,
   IbisPackageDieRails,
+  IbisPackageRailBranch,
   IbisPackageRailPin,
   IbisPackageRails,
   IbisRailRole,
@@ -54,12 +54,26 @@ export function describePackageRails({
       ballCount: 1,
       packageElements: [],
     }
-    const physicalPin = mappedPins.find((pin) => pin.port === port)?.physicalPin
-    if (physicalPin === undefined) return railPin
-    railPin.physicalPin = physicalPin
-    railPin.ballCount = ballCounts[physicalPin] || 1
+    const portPins = mappedPins.filter((pin) => pin.port === port)
+    const [first] = portPins
+    if (first === undefined) return railPin
+    railPin.physicalPin = first.physicalPin
+    railPin.ballCount = ballCounts[first.physicalPin] || 1
     if (!extendedPackage) return railPin
-    return withPackageBranch({ railPin, physicalPin, extendedPackage })
+    const physicalBranches = portPins.flatMap(({ physicalPin }) => {
+      const branch = describePhysicalBranch({ physicalPin, extendedPackage })
+      if (!branch) return []
+      return [branch]
+    })
+    const [primary] = physicalBranches
+    if (!primary) return railPin
+    Object.assign(railPin, primary)
+    const dieBiasSource = primary.packageElements.find((name) =>
+      name.startsWith("VDIE"),
+    )
+    if (dieBiasSource !== undefined) railPin.dieBiasSource = dieBiasSource
+    if (physicalBranches.length > 1) railPin.physicalBranches = physicalBranches
+    return railPin
   })
   return {
     dieRails,
@@ -83,33 +97,26 @@ export function describePackageRails({
   }
 }
 
-/** Add the stamped package branch of a mapped rail pin. */
-function withPackageBranch({
-  railPin,
+/** Describe the stamped package branch for one mapped physical pin. */
+function describePhysicalBranch({
   physicalPin,
   extendedPackage,
 }: {
-  railPin: IbisPackageRailPin
   physicalPin: string
   extendedPackage: ExtendedPackage
-}): IbisPackageRailPin {
-  const { network, coupled, elements } = extendedPackage
-  const branchPin = packageBranchKey({ packagePinName: physicalPin, coupled })
-  const branch = network.branches.get(branchPin)
-  if (!branch) return railPin
+}): IbisPackageRailBranch | undefined {
+  const { network, elements } = extendedPackage
+  const branchPin = network.branchPins.get(physicalPin)
+  if (branchPin === undefined) return undefined
+  const branch = network.branches.get(branchPin)!
   const packageElements = elements
     .filter((stamp) => stamp.branches.includes(branchPin))
     .map(({ card }) => card.slice(0, card.indexOf(" ")))
-  const described: IbisPackageRailPin = {
-    ...railPin,
+  return {
+    physicalPin,
     branchPin,
     boardNode: branch.boardSpiceNode,
-    ballCount: extendedPackage.ballCounts.get(branchPin) || 1,
+    ballCount: branch.ballCount,
     packageElements,
   }
-  const dieBiasSource = packageElements.find((name) =>
-    name.startsWith("VDIE"),
-  )
-  if (dieBiasSource !== undefined) described.dieBiasSource = dieBiasSource
-  return described
 }

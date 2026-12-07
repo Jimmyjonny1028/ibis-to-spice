@@ -291,6 +291,17 @@ export interface IbisPackageRailPin {
   packageElements: string[]
   /** The ideal VDIE source pinning the die rail, when packageDieRails is "ideal-bias". */
   dieBiasSource?: string
+  /** All physical branches when several pins connect the same port to the die rail. */
+  physicalBranches?: IbisPackageRailBranch[]
+}
+
+/** Package branch of one physical pin on a shared rail port. */
+export interface IbisPackageRailBranch {
+  physicalPin: string
+  branchPin: string
+  boardNode: string
+  ballCount: number
+  packageElements: string[]
 }
 
 /** Die-side rail nodes of one buffer instance. */

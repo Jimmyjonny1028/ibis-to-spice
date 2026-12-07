@@ -194,7 +194,10 @@ export function buildCoupledPackageStamps({
   for (let i = 0; i < terminals.length; i++) {
     const own = (card: string) => stamps.push({ card, pins: [i] })
     let node = `PKGS${i}`
-    own(`VPKGS${i} ${terminals[i]} ${node} 0`)
+    const hasSeriesImpedance = matrices.R[i][i] > 0 || matrices.L[i][i] > 0
+    if (hasSeriesImpedance) own(`VPKGS${i} ${terminals[i]} ${node} 0`)
+    else if (terminals[i] !== die[i])
+      own(`VPKGS${i} ${terminals[i]} ${die[i]} 0`)
     if (matrices.R[i][i] > 0) {
       own(`RPKG${i} ${node} PKGR${i} ${matrices.R[i][i]}`)
       node = `PKGR${i}`
@@ -208,7 +211,9 @@ export function buildCoupledPackageStamps({
       })
       node = next
     }
-    own(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`)
+    if (matrices.L[i][i] > 0)
+      own(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`)
+    else if (hasSeriesImpedance) own(`VPKGL${i} ${node} ${die[i]} 0`)
     const shuntCapacitanceFarads = sumReferenceCapacitance(matrices.C[i])
     if (shuntCapacitanceFarads > 0) {
       const halfShuntCapacitanceFarads =
@@ -226,13 +231,14 @@ export function buildCoupledPackageStamps({
     }))
       own(card)
     for (let j = i + 1; j < terminals.length; j++) {
-      const coupling =
-        matrices.L[i][j] / Math.sqrt(matrices.L[i][i] * matrices.L[j][j])
-      if (coupling !== 0)
+      if (matrices.L[i][j] !== 0) {
+        const coupling =
+          matrices.L[i][j] / Math.sqrt(matrices.L[i][i] * matrices.L[j][j])
         stamps.push({
           card: `KPKG${i}_${j} LPKG${i} LPKG${j} ${coupling}`,
           pins: [i, j],
         })
+      }
       const halfMutualCapacitanceFarads =
         -matrices.C[i][j] / PI_SECTION_SHUNT_COUNT
       if (!(halfMutualCapacitanceFarads > 0)) continue
@@ -265,8 +271,8 @@ export function buildCoupledPackageStamps({
  * The self impedance and every mutual term are divided by N, and each
  * neighbour's own terms lose (1 - 1/N) z_ja z_ak / Z. That last term is not a
  * constant R + sL unless the pin is lossless, which is why the sibling branch is
- * stamped instead of a rewritten matrix. A pin with zero self R and L has no
- * sibling: N parallel shorts are one short.
+ * stamped instead of a rewritten matrix. When Z is zero, the original path
+ * already shorts the terminals. The copies add shunt capacitance only.
  */
 function parallelBallCards({
   index,

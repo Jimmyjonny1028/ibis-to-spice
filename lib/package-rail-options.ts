@@ -16,8 +16,7 @@ export interface PackageRailOptions {
 
 /**
  * Check packageDieRails and packageBallCounts. A ball count must be a positive
- * integer on a mapped rail pin whose package values the converter stamps for
- * its port (the first mapped physical pin of that port).
+ * integer on a mapped rail pin.
  */
 export function resolvePackageRailOptions({
   definition,
@@ -42,21 +41,16 @@ export function resolvePackageRailOptions({
         "invalid_ball_count",
         `${physicalPin}: ball count must be a positive integer, not ${count}`,
       )
-    const port = definition.pinMap[physicalPin]
-    const stamped = packageData.mappedPins.find((pin) => pin.port === port)
-    if (stamped?.role !== "reference")
+    const mapped = packageData.mappedPins.find(
+      (pin) => pin.physicalPin === physicalPin,
+    )
+    if (mapped?.role !== "reference")
       throw new IbisError(
         "invalid_ball_count",
         `${physicalPin}: ball counts apply to mapped power, ground or reference rail pins`,
       )
-    if (stamped.physicalPin !== physicalPin)
-      throw new IbisError(
-        "invalid_ball_count",
-        `${physicalPin}: port ${port} uses the package of pin ${stamped.physicalPin}; give its ball count there`,
-      )
   }
-  const isDefault =
-    dieRails === "ideal-bias" && entries.every(([, count]) => count === 1)
+  const isDefault = dieRails === "ideal-bias" && entries.length === 0
   return {
     dieRails,
     ballCounts,

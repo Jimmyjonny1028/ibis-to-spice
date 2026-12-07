@@ -5,14 +5,13 @@ import {
 } from "./coupled-package"
 import {
   buildPackageCapacitances,
-  buildPackageNetwork,
+  buildDefaultPackageNetwork,
+  buildPhysicalPackageNetwork,
   type PackageNetwork,
   type PackageStamp,
-  type PackageTerminal,
-  resolveBranchBallCounts,
   resolvePackageTerminals,
 } from "./package-network"
-import type { CoupledPackageModel } from "./coupled-package"
+import type { PackageRailOptions } from "./package-rail-options"
 import { resolveRailReferences } from "./package-rails"
 import type {
   ConvertedBuffer,
@@ -32,8 +31,11 @@ const PACKAGE_DIE_RAIL_WARNING =
 const COUPLED_PACKAGE_WARNING = [
   "Coupled package: zero series current and floating capacitance at unused pins.",
   "One lumped pi section represents each matrix pin.",
-  "Other pins use [Pin] or [Package] values, or share the branch for a merged rail bus.",
 ].join(" ")
+const MERGED_PACKAGE_WARNING =
+  "Other pins use [Pin] or [Package] values, or share the branch for a merged rail bus."
+const PHYSICAL_PACKAGE_WARNING =
+  "Other pins use [Pin] or [Package] values. Merged pins have independent branches to a common die rail."
 
 export const PACKAGE_OMISSION =
   "Vendor package excluded by explicit packagePolicy=omit"
@@ -42,11 +44,7 @@ export const PACKAGE_OMISSION =
 export interface ExtendedPackage {
   dieNodes: Map<string, string>
   elements: PackageStamp[]
-  terminals: PackageTerminal[]
   network: PackageNetwork
-  coupled?: CoupledPackageModel
-  /** Balls per package branch key. */
-  ballCounts: Map<string, number>
   data: IbisConversionMetadata["packageData"]
   warnings: string[]
 }
@@ -83,8 +81,7 @@ export function buildExtendedPackage({
   buffers,
   corner,
   sourceLabel,
-  dieRails,
-  ballCounts,
+  railOptions,
 }: {
   mapping: Record<string, string>
   metadata: IbisConversionMetadata
@@ -93,17 +90,18 @@ export function buildExtendedPackage({
   buffers: ConvertedBuffer[]
   corner: IbisCorner
   sourceLabel: string
-  dieRails: IbisPackageDieRails
-  /** Balls per physical rail pin. */
-  ballCounts: Record<string, number>
+  railOptions: PackageRailOptions
 }): ExtendedPackage {
-  const terminals = resolvePackageTerminals(
+  const { dieRails, ballCounts, isDefault } = railOptions
+  const terminals = resolvePackageTerminals({
     mapping,
-    metadata.packageData.mappedPins,
-  )
-  const physicalPins = terminals.flatMap(({ packagePinName }) =>
-    packagePinName === undefined ? [] : [packagePinName],
-  )
+    mappedPins: metadata.packageData.mappedPins,
+    usePhysicalRails: !isDefault,
+  })
+  const physicalPins = terminals.flatMap(({ packagePinName }) => {
+    if (packagePinName === undefined) return []
+    return [packagePinName]
+  })
   const coupled = resolveCoupledPackage({
     document,
     component,
@@ -114,19 +112,10 @@ export function buildExtendedPackage({
     buffers,
     corner,
   })
-  const branchBallCounts = resolveBranchBallCounts({
-    terminals,
-    coupled,
-    ballCounts,
-  })
-  const network = buildPackageNetwork({
-    terminals,
-    coupled,
-    component,
-    references: railReferences,
-    dieRails,
-    ballCounts: branchBallCounts,
-  })
+  const input = { terminals, coupled, component, references: railReferences }
+  let network: PackageNetwork
+  if (isDefault) network = buildDefaultPackageNetwork(input)
+  else network = buildPhysicalPackageNetwork({ ...input, dieRails, ballCounts })
   const elements = [
     ...network.elements,
     ...buildPackageCapacitances({
@@ -135,20 +124,19 @@ export function buildExtendedPackage({
       pins: metadata.pins,
       coupled,
       railReferences,
-      ballCounts: branchBallCounts,
+      usePhysicalRails: !isDefault,
     }),
   ]
   const result = {
     dieNodes: network.dieSpiceNodes,
     elements,
-    terminals,
     network,
-    coupled,
-    ballCounts: branchBallCounts,
     data: metadata.packageData,
     warnings: [packageWarning(dieRails)],
   }
   if (!coupled) return result
+  let pinWarning = PHYSICAL_PACKAGE_WARNING
+  if (isDefault) pinWarning = MERGED_PACKAGE_WARNING
   return {
     ...result,
     data: {
@@ -170,7 +158,7 @@ export function buildExtendedPackage({
     },
     warnings: [
       ...result.warnings,
-      COUPLED_PACKAGE_WARNING,
+      `${COUPLED_PACKAGE_WARNING} ${pinWarning}`,
       ...comparePinPackageTerms({ component, selected: coupled }),
       ...formatCapacitanceSignWarnings({
         selected: coupled,

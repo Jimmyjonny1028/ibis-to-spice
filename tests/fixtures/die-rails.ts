@@ -178,3 +178,21 @@ export function cardValue({
   if (!card) throw new Error(`Missing SPICE card ${name}`)
   return Number(card.split(" ").at(-1))
 }
+
+/** Two differently modeled supply pins mapped to the same wrapper port. */
+export function parallelPowerPinsInput(): ReturnType<typeof dieRailInput> & {
+  source: string
+} {
+  const input = dieRailInput()
+  const source = railPinSource({ power: "0.2 2n 1p", ground: "0.4 3n 2p" })
+    .replace("6 VSS GND", "7 VDD POWER 0.7 4n 3p\n6 VSS GND")
+  return {
+    ...input,
+    source,
+    definition: {
+      ...input.definition,
+      source: { content: source },
+      pinMap: { ...input.definition.pinMap, "7": "VDD" },
+    },
+  }
+}

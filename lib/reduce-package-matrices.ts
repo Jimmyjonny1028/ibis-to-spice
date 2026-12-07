@@ -80,16 +80,21 @@ function checkPositive({
 }): void {
   let requirement = "semidefinite"
   if (isStrict) requirement = "definite"
-  const size = matrix.length
   const scale = getSymmetricMatrixScale({ matrix, label })
   if (matrix.some((row, index) => row[index] < 0))
     throw new IbisError(
       "invalid_package",
       `${label}: negative diagonal; matrix is not positive ${requirement}`,
     )
-  const normalizedMatrix = matrix.map((row) =>
-    row.map((coefficient) => coefficient / (scale || 1)),
+  // A pin with no series inductance has an all-zero row and column.
+  const indices = matrix.flatMap((row, index) => {
+    if (isStrict && row.every((value) => value === 0)) return []
+    return [index]
+  })
+  const normalizedMatrix = indices.map((row) =>
+    indices.map((column) => matrix[row][column] / (scale || 1)),
   )
+  const size = indices.length
   for (let pivotIndex = 0; pivotIndex < size; pivotIndex++) {
     const pivot = normalizedMatrix[pivotIndex][pivotIndex]
     const isNearZeroPivot = pivot <= PIVOT_TOLERANCE

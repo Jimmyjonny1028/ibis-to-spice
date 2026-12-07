@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { convertIbisModelToSpice, IbisError } from "../../lib"
 import { dieRailInput, dieRailSource } from "../fixtures/die-rails"
 
-test("ball counts must be positive integers on stamped rail pins", () => {
+test("ball counts must be positive integers on mapped rail pins", () => {
   const { definition, run } = dieRailInput()
   const invalid: Array<Record<string, number>> = [
     { "5": 0 },

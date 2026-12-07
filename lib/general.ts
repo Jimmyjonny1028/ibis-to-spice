@@ -369,9 +369,18 @@ export function convertIbisModelToSpice(
       stimulusHash: schedule?.sha256,
     })
   }
-  const rails = [
-    ...new Set(pins.flatMap((pin) => Object.values(pin.references))),
-  ].sort()
+  const railPorts = new Set(pins.flatMap((pin) => Object.values(pin.references)))
+  if (
+    definition.packagePolicy === "vendor" &&
+    (definition.packageDieRails === "package" ||
+      Object.keys(definition.packageBallCounts || {}).length > 0)
+  ) {
+    for (const [pin, port] of mapped) {
+      const model = component.pins[pin].model.toLowerCase()
+      if (model === "power" || model === "gnd") railPorts.add(port)
+    }
+  }
+  const rails = [...railPorts].sort()
   const omissions =
     definition.packagePolicy === "omit" ? [PACKAGE_OMISSION] : []
   const cornerIndex = { typical: 0, minimum: 1, maximum: 2 }[definition.corner]
@@ -421,7 +430,8 @@ export function convertIbisModelToSpice(
   })
   const railOptions = resolvePackageRailOptions({ definition, packageData })
   const usesExtendedPackage =
-    definition.packagePolicy === "vendor" && !usesSignalSeriesOnly(packageData)
+    definition.packagePolicy === "vendor" &&
+    (!railOptions.isDefault || !usesSignalSeriesOnly(packageData))
   // Keep the independently reusable die/schedule identity for a package stamped around it.
   const identityMetadata = usesExtendedPackage
     ? { ...metadata, packagePolicy: "omit", omissions: [PACKAGE_OMISSION] }
@@ -429,23 +439,23 @@ export function convertIbisModelToSpice(
   const identity: unknown[] = [identityMetadata, schedules, duration]
   if (railOptions.isDefault === false) identity.push(railOptions.identity)
   const name = `IBIS_${sourceHash(JSON.stringify(identity)).slice(0, 20)}`
-  const extendedPackage = usesExtendedPackage
-    ? buildExtendedPackage({
-        mapping,
-        metadata,
-        component,
-        document,
-        buffers: convertedBuffers,
-        corner: definition.corner,
-        sourceLabel:
-          options.sourceLabel ||
-          definition.source.file ||
-          definition.source.url ||
-          "(inline IBIS)",
-        dieRails: railOptions.dieRails,
-        ballCounts: railOptions.ballCounts,
-      })
-    : undefined
+  let extendedPackage: ReturnType<typeof buildExtendedPackage> | undefined
+  if (usesExtendedPackage) {
+    extendedPackage = buildExtendedPackage({
+      mapping,
+      metadata,
+      component,
+      document,
+      buffers: convertedBuffers,
+      corner: definition.corner,
+      sourceLabel:
+        options.sourceLabel ||
+        definition.source.file ||
+        definition.source.url ||
+        "(inline IBIS)",
+      railOptions,
+    })
+  }
   const refNode = (port: string) =>
     extendedPackage?.dieNodes.get(port) || `REF${rails.indexOf(port)}`
   const tails: WaveformTailTruncation[] = []

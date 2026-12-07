@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import createEngine from "@tscircuit/ngspice-spice-engine"
 import type { SimulationAcSweepCurrentGraph } from "circuit-json"
 
@@ -71,4 +72,64 @@ export function relativeCurrentError({
       )
     }
   return error / scale
+}
+
+/** Check every port's AC response against the same ports of an explicit circuit. */
+export async function assertPackageAcMatches({
+  cards,
+  reference,
+  ports,
+}: {
+  cards: string[]
+  reference: string[]
+  ports: string[]
+}): Promise<void> {
+  for (const driven of ports) {
+    const error = relativeCurrentError({
+      actual: await acPortCurrents({ cards, ports, driven }),
+      expected: await acPortCurrents({ cards: reference, ports, driven }),
+    })
+    assert.ok(error < 1e-9, `${driven}: relative AC error ${error}`)
+  }
+}
+
+/** Extract a package branch and refer its shunts to the AC test bench's ground. */
+export function packageCards({
+  source,
+  names,
+  ground,
+}: {
+  source: string
+  names: string[]
+  ground?: string
+}): string[] {
+  return source.split("\n").flatMap((line) => {
+    if (!names.includes(line.split(" ")[0])) return []
+    if (ground === undefined) return [line]
+    return [line.replaceAll(` ${ground} `, " 0 ")]
+  })
+}
+
+/** One explicit package ball with resistance, inductance and two half shunts. */
+export function explicitPackageBall({
+  name,
+  board,
+  die,
+  resistance,
+  inductance,
+  capacitance,
+}: {
+  name: string
+  board: string
+  die: string
+  resistance: number
+  inductance: number
+  capacitance: number
+}): string[] {
+  return [
+    `R${name} ${board} mid${name} ${resistance}`,
+    `L${name} mid${name} ${die} ${inductance}`,
+    `C${name}a ${board} 0 ${capacitance / 2}`,
+    `C${name}b ${die} 0 ${capacitance / 2}`,
+  ]
 }
