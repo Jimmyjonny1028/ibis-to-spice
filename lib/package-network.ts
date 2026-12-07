@@ -9,6 +9,12 @@ import {
   type CoupledPackageModel,
   PI_SECTION_SHUNT_COUNT,
 } from "./coupled-package"
+import type { Matrix } from "./package-model"
+import {
+  reduceLosslessMatrixBalls,
+  reduceParallelLosslessPaths,
+  type LosslessPackagePath,
+} from "./lossless-package-inductance"
 import { sumReferenceCapacitance } from "./reduce-package-matrices"
 import {
   buildPackageBranch,
@@ -44,6 +50,8 @@ export interface PackageNetwork {
   branchPins: Map<PackagePinName, PackagePinName>
   dieSpiceNodes: Map<string, string>
   elements: PackageStamp[]
+  matrixInductance?: Matrix
+  sharedInductors?: Map<PackagePinName, PackagePinName[]>
 }
 
 /** The pin itself or the matrix pin representing its merged bus. */
@@ -149,10 +157,7 @@ export function buildDefaultPackageNetwork({
 }
 
 /** One physical branch before its die endpoint is joined to the other pins on its rail. */
-interface PhysicalBranch {
-  index: number
-  port: string
-  branchPin: PackagePinName
+interface PhysicalBranch extends LosslessPackagePath {
   matrixPin: PackagePinName
   branch: PackageBranch
 }
@@ -214,8 +219,29 @@ export function buildPhysicalPackageNetwork({
     })
     branches.set(branchPin, branch)
     branchPins.set(packagePinName, branchPin)
-    physicalBranches.push({ index, port, branchPin, matrixPin, branch })
+    physicalBranches.push({
+      index,
+      port,
+      branchPin,
+      matrixPin,
+      matrixIndex: coupled?.activePins.indexOf(branchPin) ?? -1,
+      inductanceHenries: branch.inductanceHenries,
+      branch,
+    })
   }
+  let L: Matrix = []
+  if (coupled)
+    L = reduceLosslessMatrixBalls({
+      matrices: coupled,
+      ballCounts: coupled.activePins.map((pin) => branches.get(pin)!.ballCount),
+    })
+  const { matrixInductance, scalarInductances, sharedInductors } =
+    reduceParallelLosslessPaths({
+      L,
+      paths: physicalBranches.filter(
+        ({ branch }) => branch.resistanceOhms === 0,
+      ),
+    })
   const elements: PackageStamp[] = []
   for (const group of groupDieBranches(physicalBranches)) {
     const { node, biasSource } = resolvePhysicalDieNode({
@@ -228,8 +254,14 @@ export function buildPhysicalPackageNetwork({
     const joined = new Set([node])
     for (const { index, port, branchPin, branch } of group) {
       dieSpiceNodes.set(port, node)
-      for (const card of branch.elements)
-        elements.push({ card, branches: [branchPin] })
+      for (const card of physicalSeriesCards({
+        branch,
+        inductanceHenries: scalarInductances.get(index),
+      }))
+        elements.push({
+          card,
+          branches: sharedInductors.get(branchPin) || [branchPin],
+        })
       if (joined.has(branch.seriesEndSpiceNode)) continue
       joined.add(branch.seriesEndSpiceNode)
       elements.push({
@@ -238,7 +270,30 @@ export function buildPhysicalPackageNetwork({
       })
     }
   }
-  return { branches, branchPins, dieSpiceNodes, elements }
+  return {
+    branches,
+    branchPins,
+    dieSpiceNodes,
+    elements,
+    matrixInductance,
+    sharedInductors,
+  }
+}
+
+/** Keep each pin's die endpoint for its shunt even when its series inductor is folded away. */
+function physicalSeriesCards({
+  branch,
+  inductanceHenries,
+}: {
+  branch: PackageBranch
+  inductanceHenries?: number
+}): string[] {
+  if (inductanceHenries === undefined) return branch.elements
+  const { scalarInductorName, boardSpiceNode, seriesEndSpiceNode } = branch
+  if (inductanceHenries === 0) return []
+  return [
+    `${scalarInductorName} ${boardSpiceNode} ${seriesEndSpiceNode} ${inductanceHenries}`,
+  ]
 }
 
 /** Group branches that touch the same reference port or the same merged matrix bus. */
@@ -396,12 +451,18 @@ export function buildPackageCapacitances({
     die: matrixBranches.map((branch) => branch.seriesEndSpiceNode),
     ground,
     ballCounts: matrixBranches.map((branch) => branch.ballCount),
+    L: network.matrixInductance,
   })
   return [
     ...elements,
     ...matrixStamps.map(({ card, pins: matrixPins }) => ({
       card,
-      branches: matrixPins.map((index) => coupled.activePins[index]),
+      branches: matrixPins.flatMap((index) => {
+        const pin = coupled.activePins[index]
+        if (card.startsWith("LPKG") || card.startsWith("KPKG"))
+          return network.sharedInductors?.get(pin) || [pin]
+        return [pin]
+      }),
     })),
   ]
 }

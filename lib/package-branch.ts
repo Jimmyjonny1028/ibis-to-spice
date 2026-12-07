@@ -13,6 +13,8 @@ export interface PackageBranch {
   dieSpiceNode: string
   elements: string[]
   resistanceOhms: number
+  inductanceHenries: number
+  scalarInductorName?: string
   ballCount: number
   capacitanceFarads: number
 }
@@ -43,11 +45,13 @@ export function buildPackageBranch({
   let boardSpiceNode = terminal
   let seriesEndSpiceNode = terminal
   let resistanceOhms: number
+  let inductanceHenries: number
+  let scalarInductorName: string | undefined
   let capacitanceFarads = 0
   if (coupled && matrixIndex !== undefined && matrixIndex >= 0) {
     resistanceOhms = coupled.R[matrixIndex][matrixIndex]
-    const hasSeriesImpedance =
-      resistanceOhms > 0 || coupled.L[matrixIndex][matrixIndex] > 0
+    inductanceHenries = coupled.L[matrixIndex][matrixIndex]
+    const hasSeriesImpedance = resistanceOhms > 0 || inductanceHenries > 0
     if (hasSeriesImpedance && matrixPinName !== packagePinName) {
       boardSpiceNode = `PKGM${index}`
       elements.push(`VPKGM${index} ${terminal} ${boardSpiceNode} 0`)
@@ -69,7 +73,7 @@ export function buildPackageBranch({
         "invalid_package",
         `${packagePinName}: complete nonnegative vendor package R/L/C required`,
       )
-    const inductanceHenries = terms.inductanceHenries / ballCount
+    inductanceHenries = terms.inductanceHenries / ballCount
     resistanceOhms = terms.resistanceOhms / ballCount
     capacitanceFarads = terms.capacitanceFarads * ballCount
     let prefix = `PKG`
@@ -82,8 +86,9 @@ export function buildPackageBranch({
     }
     if (inductanceHenries > 0) {
       const nextSpiceNode = `${prefix}L${index}`
+      scalarInductorName = `L${prefix}${index}`
       elements.push(
-        `L${prefix}${index} ${seriesEndSpiceNode} ${nextSpiceNode} ${inductanceHenries}`,
+        `${scalarInductorName} ${seriesEndSpiceNode} ${nextSpiceNode} ${inductanceHenries}`,
       )
       seriesEndSpiceNode = nextSpiceNode
     }
@@ -103,6 +108,8 @@ export function buildPackageBranch({
     dieSpiceNode,
     capacitanceFarads,
     resistanceOhms,
+    inductanceHenries,
+    scalarInductorName,
     ballCount,
     elements,
   }

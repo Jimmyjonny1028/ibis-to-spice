@@ -126,10 +126,16 @@ export function explicitPackageBall({
   inductance: number
   capacitance: number
 }): string[] {
-  return [
-    `R${name} ${board} mid${name} ${resistance}`,
-    `L${name} mid${name} ${die} ${inductance}`,
+  const cards: string[] = []
+  let node = board
+  if (resistance > 0) {
+    node = `mid${name}`
+    cards.push(`R${name} ${board} ${node} ${resistance}`)
+  }
+  cards.push(
+    `L${name} ${node} ${die} ${inductance}`,
     `C${name}a ${board} 0 ${capacitance / 2}`,
     `C${name}b ${die} 0 ${capacitance / 2}`,
-  ]
+  )
+  return cards
 }

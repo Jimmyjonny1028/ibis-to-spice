@@ -35,7 +35,7 @@ const COUPLED_PACKAGE_WARNING = [
 const MERGED_PACKAGE_WARNING =
   "Other pins use [Pin] or [Package] values, or share the branch for a merged rail bus."
 const PHYSICAL_PACKAGE_WARNING =
-  "Other pins use [Pin] or [Package] values. Merged pins have independent branches to a common die rail."
+  "Other pins use [Pin] or [Package] values. Merged pins retain their board connections and share a die rail."
 
 export const PACKAGE_OMISSION =
   "Vendor package excluded by explicit packagePolicy=omit"

@@ -24,6 +24,117 @@ import {
   validateIbisDefinitionSource
 } from "./chunk-SZQNI24S.js";
 
+// lib/lossless-package-inductance.ts
+function withParallelUncoupledInductor({
+  L,
+  pin,
+  inductanceHenries
+}) {
+  const loopInductance = L[pin][pin] + inductanceHenries;
+  const remainingFraction = inductanceHenries / loopInductance;
+  return L.map(
+    (row, i) => row.map((entry, j) => {
+      if (i === pin || j === pin) return entry * remainingFraction;
+      return entry - L[i][pin] / loopInductance * L[pin][j];
+    })
+  );
+}
+function withParallelCoupledInductors({
+  L,
+  kept,
+  removed
+}) {
+  const loopColumn = L.map((row) => row[removed] - row[kept]);
+  const loopInductance = loopColumn[removed] - loopColumn[kept];
+  const keptCurrentFraction = loopColumn[removed] / loopInductance;
+  const removedCurrentFraction = -loopColumn[kept] / loopInductance;
+  return L.map(
+    (row, i) => row.map((entry, j) => {
+      if (i === removed || j === removed) return 0;
+      if (i === kept && j === kept)
+        return entry / loopInductance * L[removed][removed] - L[kept][removed] / loopInductance * L[removed][kept];
+      if (i === kept)
+        return entry * keptCurrentFraction + L[removed][j] * removedCurrentFraction;
+      if (j === kept)
+        return entry * keptCurrentFraction + L[i][removed] * removedCurrentFraction;
+      return entry - loopColumn[i] / loopInductance * loopColumn[j];
+    })
+  );
+}
+function reduceLosslessMatrixBalls({
+  matrices,
+  ballCounts
+}) {
+  let L = matrices.L;
+  for (const [pin, count] of ballCounts.entries()) {
+    if (!(count > 1) || matrices.R[pin][pin] !== 0 || L[pin][pin] === 0)
+      continue;
+    L = withParallelUncoupledInductor({
+      L,
+      pin,
+      inductanceHenries: matrices.L[pin][pin] / (count - 1)
+    });
+  }
+  return L;
+}
+function reduceParallelLosslessPaths({
+  L,
+  paths
+}) {
+  const losslessByPort = /* @__PURE__ */ new Map();
+  for (const entry of paths) {
+    const parallels = losslessByPort.get(entry.port) || [];
+    parallels.push(entry);
+    losslessByPort.set(entry.port, parallels);
+  }
+  let matrixInductance = L;
+  const scalarInductances = /* @__PURE__ */ new Map();
+  const sharedInductors = /* @__PURE__ */ new Map();
+  for (const parallels of losslessByPort.values()) {
+    if (parallels.length < 2) continue;
+    const direct = parallels.find(
+      ({ inductanceHenries }) => inductanceHenries === 0
+    );
+    const kept = direct || parallels.find(({ matrixIndex }) => matrixIndex >= 0) || parallels[0];
+    let scalarHenries = kept.inductanceHenries;
+    for (const entry of parallels) {
+      const { matrixIndex, inductanceHenries, index } = entry;
+      if (entry === kept || inductanceHenries === 0) continue;
+      if (matrixIndex >= 0) {
+        if (direct)
+          matrixInductance = withParallelUncoupledInductor({
+            L: matrixInductance,
+            pin: matrixIndex,
+            inductanceHenries: 0
+          });
+        else
+          matrixInductance = withParallelCoupledInductors({
+            L: matrixInductance,
+            kept: kept.matrixIndex,
+            removed: matrixIndex
+          });
+        continue;
+      }
+      scalarInductances.set(index, 0);
+      if (direct) continue;
+      if (kept.matrixIndex >= 0)
+        matrixInductance = withParallelUncoupledInductor({
+          L: matrixInductance,
+          pin: kept.matrixIndex,
+          inductanceHenries
+        });
+      else scalarHenries /= 1 + scalarHenries / inductanceHenries;
+    }
+    if (direct) continue;
+    if (kept.matrixIndex < 0) scalarInductances.set(kept.index, scalarHenries);
+    sharedInductors.set(
+      kept.branchPin,
+      parallels.map(({ branchPin }) => branchPin)
+    );
+  }
+  return { matrixInductance, scalarInductances, sharedInductors };
+}
+
 // lib/reduce-package-matrices.ts
 var PIVOT_TOLERANCE = 1e-12;
 function getSymmetricMatrixScale({
@@ -361,15 +472,16 @@ function buildCoupledPackageStamps({
   terminals,
   die,
   ground,
-  ballCounts = []
+  ballCounts = [],
+  L = reduceLosslessMatrixBalls({ matrices, ballCounts })
 }) {
   const stamps = [];
   for (let i = 0; i < terminals.length; i++) {
     const own = (card) => stamps.push({ card, pins: [i] });
     let node = `PKGS${i}`;
-    const hasSeriesImpedance = matrices.R[i][i] > 0 || matrices.L[i][i] > 0;
+    const hasSeriesImpedance = matrices.R[i][i] > 0 || L[i][i] > 0;
     if (hasSeriesImpedance) own(`VPKGS${i} ${terminals[i]} ${node} 0`);
-    else if (terminals[i] !== die[i])
+    else if (matrices.L[i][i] === 0 && terminals[i] !== die[i])
       own(`VPKGS${i} ${terminals[i]} ${die[i]} 0`);
     if (matrices.R[i][i] > 0) {
       own(`RPKG${i} ${node} PKGR${i} ${matrices.R[i][i]}`);
@@ -384,8 +496,7 @@ function buildCoupledPackageStamps({
       });
       node = next;
     }
-    if (matrices.L[i][i] > 0)
-      own(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`);
+    if (L[i][i] > 0) own(`LPKG${i} ${node} ${die[i]} ${L[i][i]}`);
     else if (hasSeriesImpedance) own(`VPKGL${i} ${node} ${die[i]} 0`);
     const shuntCapacitanceFarads = sumReferenceCapacitance(matrices.C[i]);
     if (shuntCapacitanceFarads > 0) {
@@ -403,8 +514,8 @@ function buildCoupledPackageStamps({
     }))
       own(card);
     for (let j = i + 1; j < terminals.length; j++) {
-      if (matrices.L[i][j] !== 0) {
-        const coupling = matrices.L[i][j] / Math.sqrt(matrices.L[i][i] * matrices.L[j][j]);
+      if (L[i][j] !== 0) {
+        const coupling = L[i][j] / Math.sqrt(L[i][i] * L[j][j]);
         stamps.push({
           card: `KPKG${i}_${j} LPKG${i} LPKG${j} ${coupling}`,
           pins: [i, j]
@@ -439,15 +550,13 @@ function parallelBallCards({
   const resistanceOhms = matrices.R[index][index] / siblings;
   const inductanceHenries = matrices.L[index][index] / siblings;
   const cards = [];
-  let node = terminal;
   if (resistanceOhms > 0) {
     let next = die;
     if (inductanceHenries > 0) next = `PKGB${index}`;
-    cards.push(`RPKGB${index} ${node} ${next} ${resistanceOhms}`);
-    node = next;
+    cards.push(`RPKGB${index} ${terminal} ${next} ${resistanceOhms}`);
+    if (inductanceHenries > 0)
+      cards.push(`LPKGB${index} ${next} ${die} ${inductanceHenries}`);
   }
-  if (inductanceHenries > 0)
-    cards.push(`LPKGB${index} ${node} ${die} ${inductanceHenries}`);
   const halfShuntCapacitanceFarads = sumReferenceCapacitance(matrices.C[index]) * siblings / PI_SECTION_SHUNT_COUNT;
   if (halfShuntCapacitanceFarads > 0)
     cards.push(
@@ -473,10 +582,13 @@ function buildPackageBranch({
   let boardSpiceNode = terminal;
   let seriesEndSpiceNode = terminal;
   let resistanceOhms;
+  let inductanceHenries;
+  let scalarInductorName;
   let capacitanceFarads = 0;
   if (coupled && matrixIndex !== void 0 && matrixIndex >= 0) {
     resistanceOhms = coupled.R[matrixIndex][matrixIndex];
-    const hasSeriesImpedance = resistanceOhms > 0 || coupled.L[matrixIndex][matrixIndex] > 0;
+    inductanceHenries = coupled.L[matrixIndex][matrixIndex];
+    const hasSeriesImpedance = resistanceOhms > 0 || inductanceHenries > 0;
     if (hasSeriesImpedance && matrixPinName !== packagePinName) {
       boardSpiceNode = `PKGM${index}`;
       elements.push(`VPKGM${index} ${terminal} ${boardSpiceNode} 0`);
@@ -492,7 +604,7 @@ function buildPackageBranch({
         "invalid_package",
         `${packagePinName}: complete nonnegative vendor package R/L/C required`
       );
-    const inductanceHenries = terms.inductanceHenries / ballCount;
+    inductanceHenries = terms.inductanceHenries / ballCount;
     resistanceOhms = terms.resistanceOhms / ballCount;
     capacitanceFarads = terms.capacitanceFarads * ballCount;
     let prefix = `PKG`;
@@ -505,8 +617,9 @@ function buildPackageBranch({
     }
     if (inductanceHenries > 0) {
       const nextSpiceNode = `${prefix}L${index}`;
+      scalarInductorName = `L${prefix}${index}`;
       elements.push(
-        `L${prefix}${index} ${seriesEndSpiceNode} ${nextSpiceNode} ${inductanceHenries}`
+        `${scalarInductorName} ${seriesEndSpiceNode} ${nextSpiceNode} ${inductanceHenries}`
       );
       seriesEndSpiceNode = nextSpiceNode;
     }
@@ -525,6 +638,8 @@ function buildPackageBranch({
     dieSpiceNode,
     capacitanceFarads,
     resistanceOhms,
+    inductanceHenries,
+    scalarInductorName,
     ballCount,
     elements
   };
@@ -703,8 +818,28 @@ function buildPhysicalPackageNetwork({
     });
     branches.set(branchPin, branch);
     branchPins.set(packagePinName, branchPin);
-    physicalBranches.push({ index, port, branchPin, matrixPin, branch });
+    physicalBranches.push({
+      index,
+      port,
+      branchPin,
+      matrixPin,
+      matrixIndex: coupled?.activePins.indexOf(branchPin) ?? -1,
+      inductanceHenries: branch.inductanceHenries,
+      branch
+    });
   }
+  let L = [];
+  if (coupled)
+    L = reduceLosslessMatrixBalls({
+      matrices: coupled,
+      ballCounts: coupled.activePins.map((pin) => branches.get(pin).ballCount)
+    });
+  const { matrixInductance, scalarInductances, sharedInductors } = reduceParallelLosslessPaths({
+    L,
+    paths: physicalBranches.filter(
+      ({ branch }) => branch.resistanceOhms === 0
+    )
+  });
   const elements = [];
   for (const group of groupDieBranches(physicalBranches)) {
     const { node, biasSource } = resolvePhysicalDieNode({
@@ -717,8 +852,14 @@ function buildPhysicalPackageNetwork({
     const joined = /* @__PURE__ */ new Set([node]);
     for (const { index, port, branchPin, branch } of group) {
       dieSpiceNodes.set(port, node);
-      for (const card of branch.elements)
-        elements.push({ card, branches: [branchPin] });
+      for (const card of physicalSeriesCards({
+        branch,
+        inductanceHenries: scalarInductances.get(index)
+      }))
+        elements.push({
+          card,
+          branches: sharedInductors.get(branchPin) || [branchPin]
+        });
       if (joined.has(branch.seriesEndSpiceNode)) continue;
       joined.add(branch.seriesEndSpiceNode);
       elements.push({
@@ -727,7 +868,25 @@ function buildPhysicalPackageNetwork({
       });
     }
   }
-  return { branches, branchPins, dieSpiceNodes, elements };
+  return {
+    branches,
+    branchPins,
+    dieSpiceNodes,
+    elements,
+    matrixInductance,
+    sharedInductors
+  };
+}
+function physicalSeriesCards({
+  branch,
+  inductanceHenries
+}) {
+  if (inductanceHenries === void 0) return branch.elements;
+  const { scalarInductorName, boardSpiceNode, seriesEndSpiceNode } = branch;
+  if (inductanceHenries === 0) return [];
+  return [
+    `${scalarInductorName} ${boardSpiceNode} ${seriesEndSpiceNode} ${inductanceHenries}`
+  ];
 }
 function groupDieBranches(branches) {
   const byPort = /* @__PURE__ */ new Map();
@@ -850,13 +1009,19 @@ function buildPackageCapacitances({
     terminals: matrixBranches.map((branch) => branch.boardSpiceNode),
     die: matrixBranches.map((branch) => branch.seriesEndSpiceNode),
     ground,
-    ballCounts: matrixBranches.map((branch) => branch.ballCount)
+    ballCounts: matrixBranches.map((branch) => branch.ballCount),
+    L: network.matrixInductance
   });
   return [
     ...elements,
     ...matrixStamps.map(({ card, pins: matrixPins }) => ({
       card,
-      branches: matrixPins.map((index) => coupled.activePins[index])
+      branches: matrixPins.flatMap((index) => {
+        const pin = coupled.activePins[index];
+        if (card.startsWith("LPKG") || card.startsWith("KPKG"))
+          return network.sharedInductors?.get(pin) || [pin];
+        return [pin];
+      })
     }))
   ];
 }
@@ -869,7 +1034,7 @@ var COUPLED_PACKAGE_WARNING = [
   "One lumped pi section represents each matrix pin."
 ].join(" ");
 var MERGED_PACKAGE_WARNING = "Other pins use [Pin] or [Package] values, or share the branch for a merged rail bus.";
-var PHYSICAL_PACKAGE_WARNING = "Other pins use [Pin] or [Package] values. Merged pins have independent branches to a common die rail.";
+var PHYSICAL_PACKAGE_WARNING = "Other pins use [Pin] or [Package] values. Merged pins retain their board connections and share a die rail.";
 var PACKAGE_OMISSION = "Vendor package excluded by explicit packagePolicy=omit";
 function usesSignalSeriesOnly({
   coupledModel,

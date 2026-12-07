@@ -1,5 +1,7 @@
 import type { IbisComponent, IbisDocument } from "./types"
 import { IbisError } from "./parse-ibis"
+import type { Matrix } from "./package-model"
+import { reduceLosslessMatrixBalls } from "./lossless-package-inductance"
 import {
   type ReducedPackageMatrices,
   reducePackageMatrices,
@@ -189,14 +191,15 @@ export function buildCoupledPackageStamps({
   die,
   ground,
   ballCounts = [],
-}: CoupledPackageStampInput): CoupledPackageStamp[] {
+  L = reduceLosslessMatrixBalls({ matrices, ballCounts }),
+}: CoupledPackageStampInput & { L?: Matrix }): CoupledPackageStamp[] {
   const stamps: CoupledPackageStamp[] = []
   for (let i = 0; i < terminals.length; i++) {
     const own = (card: string) => stamps.push({ card, pins: [i] })
     let node = `PKGS${i}`
-    const hasSeriesImpedance = matrices.R[i][i] > 0 || matrices.L[i][i] > 0
+    const hasSeriesImpedance = matrices.R[i][i] > 0 || L[i][i] > 0
     if (hasSeriesImpedance) own(`VPKGS${i} ${terminals[i]} ${node} 0`)
-    else if (terminals[i] !== die[i])
+    else if (matrices.L[i][i] === 0 && terminals[i] !== die[i])
       own(`VPKGS${i} ${terminals[i]} ${die[i]} 0`)
     if (matrices.R[i][i] > 0) {
       own(`RPKG${i} ${node} PKGR${i} ${matrices.R[i][i]}`)
@@ -211,8 +214,7 @@ export function buildCoupledPackageStamps({
       })
       node = next
     }
-    if (matrices.L[i][i] > 0)
-      own(`LPKG${i} ${node} ${die[i]} ${matrices.L[i][i]}`)
+    if (L[i][i] > 0) own(`LPKG${i} ${node} ${die[i]} ${L[i][i]}`)
     else if (hasSeriesImpedance) own(`VPKGL${i} ${node} ${die[i]} 0`)
     const shuntCapacitanceFarads = sumReferenceCapacitance(matrices.C[i])
     if (shuntCapacitanceFarads > 0) {
@@ -231,9 +233,8 @@ export function buildCoupledPackageStamps({
     }))
       own(card)
     for (let j = i + 1; j < terminals.length; j++) {
-      if (matrices.L[i][j] !== 0) {
-        const coupling =
-          matrices.L[i][j] / Math.sqrt(matrices.L[i][i] * matrices.L[j][j])
+      if (L[i][j] !== 0) {
+        const coupling = L[i][j] / Math.sqrt(L[i][i] * L[j][j])
         stamps.push({
           card: `KPKG${i}_${j} LPKG${i} LPKG${j} ${coupling}`,
           pins: [i, j],
@@ -257,23 +258,7 @@ export function buildCoupledPackageStamps({
   return stamps
 }
 
-/**
- * N identical balls for matrix pin a. The matrix describes one ball and its
- * neighbours; the other N - 1 balls sit beside their own neighbours, which the
- * matrix does not list. So only the described ball keeps the mutual R, L and C
- * terms. The N - 1 uncoupled copies (self R, L and reference shunt C) are in
- * parallel with each other and reduce exactly to one sibling branch:
- * R/(N-1), L/(N-1) and (N-1) times the shunt C.
- *
- * With Z = R_aa + sL_aa and z_aj = R_aj + sL_aj, the N balls together give
- *   V_a = (Z/N) I_a + sum_j (z_aj/N) I_j
- *   V_j = (z_ja/N) I_a + sum_k (z_jk - (1 - 1/N) z_ja z_ak / Z) I_k
- * The self impedance and every mutual term are divided by N, and each
- * neighbour's own terms lose (1 - 1/N) z_ja z_ak / Z. That last term is not a
- * constant R + sL unless the pin is lossless, which is why the sibling branch is
- * stamped instead of a rewritten matrix. When Z is zero, the original path
- * already shorts the terminals. The copies add shunt capacitance only.
- */
+/** Emit extra-ball shunts and the series sibling of a resistive matrix pin. */
 function parallelBallCards({
   index,
   matrices,
@@ -294,15 +279,13 @@ function parallelBallCards({
   const resistanceOhms = matrices.R[index][index] / siblings
   const inductanceHenries = matrices.L[index][index] / siblings
   const cards: string[] = []
-  let node = terminal
   if (resistanceOhms > 0) {
     let next = die
     if (inductanceHenries > 0) next = `PKGB${index}`
-    cards.push(`RPKGB${index} ${node} ${next} ${resistanceOhms}`)
-    node = next
+    cards.push(`RPKGB${index} ${terminal} ${next} ${resistanceOhms}`)
+    if (inductanceHenries > 0)
+      cards.push(`LPKGB${index} ${next} ${die} ${inductanceHenries}`)
   }
-  if (inductanceHenries > 0)
-    cards.push(`LPKGB${index} ${node} ${die} ${inductanceHenries}`)
   const halfShuntCapacitanceFarads =
     (sumReferenceCapacitance(matrices.C[index]) * siblings) /
     PI_SECTION_SHUNT_COUNT
