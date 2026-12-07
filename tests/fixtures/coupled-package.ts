@@ -84,3 +84,54 @@ export function packageInput(isPowerBusMerged = false): {
     },
   }
 }
+
+/**
+ * The coupled fixture with a [Pin Mapping] rail bus: the matrix models V2 and
+ * G2, and the mapped V1 and G1 merge into those matrix branches.
+ */
+export function mergedBusInput(): {
+  mergedSource: string
+  definition: IbisModelDefinition
+  run: IbisRunConfig
+} {
+  const input = packageInput()
+  const pinMap = input.definition.pinMap
+  const busSource = source
+    .replace(
+      "[Model] input",
+      `[Pin Mapping] pulldown_ref pullup_ref gnd_clamp_ref power_clamp_ref
+A1 GND VDD GND VDD
+B1 GND VDD GND VDD
+G1 GND NC NC NC
+G2 GND NC NC NC
+V1 NC VDD NC NC
+V2 NC VDD NC NC
+[Model] input`,
+    )
+    .replace(
+      "[Pin] signal_name model_name R_pin L_pin C_pin",
+      "[Pin] signal_name model_name R_pin L_pin C_pin\nG2 VSS GND\nV2 VDD POWER",
+    )
+  const busStart = busSource.indexOf("[Define Package Model]")
+  const mergedDefinition = busSource
+    .slice(busStart)
+    .replaceAll("G1", "G2")
+    .replaceAll("V1", "V2")
+  const mergedSource = `${busSource.slice(0, busStart)}${mergedDefinition}`
+  const references = Object.fromEntries(
+    ["A1", "B1"].map((pin) => [
+      pin,
+      {
+        pullup: pinMap.V1,
+        powerClamp: pinMap.V1,
+        pulldown: pinMap.G1,
+        groundClamp: pinMap.G1,
+      },
+    ]),
+  )
+  return {
+    mergedSource,
+    definition: { ...input.definition, references },
+    run: input.run,
+  }
+}

@@ -57,6 +57,32 @@ export function dieRailInput(): {
   }
 }
 
+/**
+ * Add a caller-chosen capacitor between two die rail nodes. Package cards sit
+ * at the end of the component subcircuit, so the card goes before its `.ends`.
+ */
+export function withDieCapacitor({
+  converted,
+  power,
+  ground,
+  capacitanceFarads,
+}: {
+  converted: ConvertedGeneralIbisComponent
+  power: string
+  ground: string
+  capacitanceFarads: number
+}): ConvertedGeneralIbisComponent {
+  const name = converted.source.split("\n")[1].split(" ")[1]
+  const end = `.ends ${name}\n`
+  return {
+    ...converted,
+    source: converted.source.replace(
+      end,
+      `CDIE ${power} ${ground} ${capacitanceFarads}\n${end}`,
+    ),
+  }
+}
+
 /** Minimum and maximum voltage of one node over a transient run. */
 export interface VoltageSwing {
   node: string
@@ -111,4 +137,44 @@ export async function simulateDieRails({
       maximumVolts: Math.max(...graph.voltage_levels),
     }
   })
+}
+
+/** Per-pin [Pin] R/L/C strings for the POWER and GND pins of the die rail fixture. */
+export function railPinSource({
+  power,
+  ground,
+}: {
+  power: string
+  ground: string
+}): string {
+  const signal = "0.2 2n 1p"
+  return dieRailSource
+    .replace(
+      "[Pin] signal_name model_name",
+      "[Pin] signal_name model_name R_pin L_pin C_pin",
+    )
+    .replace(
+      "1 DQ0 driver\n2 DQ1 driver\n3 DQ2 driver\n4 DQ3 driver\n5 VDD POWER\n6 VSS GND",
+      [
+        `1 DQ0 driver ${signal}`,
+        `2 DQ1 driver ${signal}`,
+        `3 DQ2 driver ${signal}`,
+        `4 DQ3 driver ${signal}`,
+        `5 VDD POWER ${power}`,
+        `6 VSS GND ${ground}`,
+      ].join("\n"),
+    )
+}
+
+/** The value (last word) of the SPICE card named `name`. */
+export function cardValue({
+  source,
+  name,
+}: {
+  source: string
+  name: string
+}): number {
+  const card = source.split("\n").find((line) => line.startsWith(`${name} `))
+  if (!card) throw new Error(`Missing SPICE card ${name}`)
+  return Number(card.split(" ").at(-1))
 }

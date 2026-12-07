@@ -6,45 +6,75 @@ import {
   dieRailSource,
   SUPPLY_VOLTS,
   simulateDieRails,
+  withDieCapacitor,
 } from "../fixtures/die-rails"
 
 /** A die rail that moves by less than this is pinned. */
 const PINNED_RAIL_TOLERANCE_VOLTS = 1e-9
+/** Four outputs switching through 2 nH must move each die rail by at least this. */
+const MINIMUM_NOISE_VOLTS = 0.01
+/** On-die decoupling a caller might choose; the converter adds none. */
+const DIE_CAPACITANCE_FARADS = 1e-9
 
-test("ideal VDIE sources pin both die rails while four outputs switch together", async () => {
+test("die rails stay pinned by VDIE by default and move through the package when packageDieRails is package", async () => {
   const { definition, run } = dieRailInput()
-  const converted = convertIbisModelToSpice(dieRailSource, definition, run)
-  // XBUF0 PAD PU_REF PD_REF PC_REF GC_REF KU KD name
-  const [, , pullupNode, pulldownNode] = converted.source
-    .split("\n")
-    .find((line) => line.startsWith("XBUF0 "))!
-    .split(" ")
-  assert.match(
-    converted.source,
-    new RegExp(`^VDIE\\d+ ${pullupNode} 0 1\\.5$`, "m"),
+  const pinned = convertIbisModelToSpice(dieRailSource, definition, run)
+  const pinnedRails = pinned.metadata.packageRails!.buffers[0].nodes
+  assert.ok(
+    pinned.metadata.packageRails!.railPins.every((rail) => rail.dieBiasSource),
   )
-  assert.match(
-    converted.source,
-    new RegExp(`^VDIE\\d+ ${pulldownNode} 0 0$`, "m"),
-  )
-
-  const swings = await simulateDieRails({
-    converted,
-    nodes: [pullupNode, pulldownNode],
+  const [pinnedPullup, pinnedPulldown] = await simulateDieRails({
+    converted: pinned,
+    nodes: [pinnedRails.pullup, pinnedRails.pulldown],
   })
+
+  const packaged = convertIbisModelToSpice(
+    dieRailSource,
+    { ...definition, packageDieRails: "package" },
+    run,
+  )
+  assert.doesNotMatch(packaged.source, /^VDIE/m)
+  const rails = packaged.metadata.packageRails!.buffers[0].nodes
+  const [pullup, pulldown] = await simulateDieRails({
+    converted: packaged,
+    nodes: [rails.pullup, rails.pulldown],
+  })
+  const [decoupledPullup, decoupledPulldown] = await simulateDieRails({
+    converted: withDieCapacitor({
+      converted: packaged,
+      power: rails.pullup,
+      ground: rails.pulldown,
+      capacitanceFarads: DIE_CAPACITANCE_FARADS,
+    }),
+    nodes: [rails.pullup, rails.pulldown],
+  })
+  const cases = ["ideal-bias", "package", "package + 1 nF caller die cap"]
   console.table(
-    swings.map((swing) => ({
+    [
+      pinnedPullup,
+      pinnedPulldown,
+      pullup,
+      pulldown,
+      decoupledPullup,
+      decoupledPulldown,
+    ].map((swing, index) => ({
+      case: cases[Math.floor(index / 2)],
       ...swing,
       swingMillivolts: (swing.maximumVolts - swing.minimumVolts) * 1e3,
     })),
   )
-  const [pullup, pulldown] = swings
+  for (const volts of [pinnedPullup.minimumVolts, pinnedPullup.maximumVolts])
+    assert.ok(Math.abs(volts - SUPPLY_VOLTS) < PINNED_RAIL_TOLERANCE_VOLTS)
+  for (const volts of [
+    pinnedPulldown.minimumVolts,
+    pinnedPulldown.maximumVolts,
+  ])
+    assert.ok(Math.abs(volts) < PINNED_RAIL_TOLERANCE_VOLTS)
+  assert.ok(SUPPLY_VOLTS - pullup.minimumVolts > MINIMUM_NOISE_VOLTS)
+  assert.ok(pulldown.maximumVolts > MINIMUM_NOISE_VOLTS)
+  assert.ok(SUPPLY_VOLTS - decoupledPullup.minimumVolts > MINIMUM_NOISE_VOLTS)
   assert.ok(
-    Math.abs(pullup.minimumVolts - SUPPLY_VOLTS) < PINNED_RAIL_TOLERANCE_VOLTS,
+    decoupledPullup.maximumVolts - decoupledPullup.minimumVolts <
+      pullup.maximumVolts - pullup.minimumVolts,
   )
-  assert.ok(
-    Math.abs(pullup.maximumVolts - SUPPLY_VOLTS) < PINNED_RAIL_TOLERANCE_VOLTS,
-  )
-  assert.ok(Math.abs(pulldown.minimumVolts) < PINNED_RAIL_TOLERANCE_VOLTS)
-  assert.ok(Math.abs(pulldown.maximumVolts) < PINNED_RAIL_TOLERANCE_VOLTS)
 })
