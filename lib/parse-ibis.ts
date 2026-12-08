@@ -287,7 +287,7 @@ export function parseIbis(text: string): IbisDocument {
     throw new IbisError("invalid_ibis", "Expected an IBIS text file")
   const headers = [
     ...text.matchAll(
-      /^[ \t]*\[(component|model|model[ _]selector|define[ _]package[ _]model|end)\][ \t]*([^\r\n]*)/gim,
+      /^[ \t]*\[(component|model|model[ _]selector|submodel|define[ _]package[ _]model|test[ _]data|test[ _]load|end)\][ \t]*([^\r\n]*)/gim,
     ),
   ]
   const components: Record<string, IbisComponent> = Object.create(null)
