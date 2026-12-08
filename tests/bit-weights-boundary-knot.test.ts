@@ -34,9 +34,7 @@ test("bitWeights does not emit a duplicate timestamp when duration lands exactly
 
   const samples = bitWeights(mockConvertedBuffer, schedule)
 
-  for (let i = 1; i < samples.length; i++) {
-    expect(samples[i][0]).toBeGreaterThan(samples[i - 1][0])
-  }
+  expect(samples.slice(1).every(([time], i) => time > samples[i][0])).toBe(true)
   const last = samples.at(-1)!
   expect(last[0]).toBeCloseTo(1.5e-9, 18)
   expect(last[1]).toBe(0.4)
@@ -56,9 +54,7 @@ test("bitWeights still interpolates cleanly when duration falls strictly between
 
   const samples = bitWeights(mockConvertedBuffer, schedule)
 
-  for (let i = 1; i < samples.length; i++) {
-    expect(samples[i][0]).toBeGreaterThan(samples[i - 1][0])
-  }
+  expect(samples.slice(1).every(([time], i) => time > samples[i][0])).toBe(true)
   const last = samples.at(-1)!
   expect(last[0]).toBeCloseTo(1.25e-9, 18)
   expect(last[1]).toBeCloseTo(0.2, 12)
