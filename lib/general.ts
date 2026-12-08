@@ -65,10 +65,12 @@ export function bitWeights(converted: ConvertedBuffer, schedule: LogicalSchedule
     }
     // The finite measurement gate can end within a transition; interpolate its last knot.
     const end = transition.time + edgeDuration
-    if (end > schedule.duration) {
+    if (end > schedule.duration && samples.at(-1)![0] < schedule.duration) {
       const after = weights.findIndex(([time]) => transition.time + time > schedule.duration)
-      const a = weights[after - 1], b = weights[after], fraction = (schedule.duration - transition.time - a[0]) / (b[0] - a[0])
-      samples.push([schedule.duration, a[1] + fraction * (b[1] - a[1]), a[2] + fraction * (b[2] - a[2])])
+      if (after > 0) {
+        const a = weights[after - 1], b = weights[after], fraction = (schedule.duration - transition.time - a[0]) / (b[0] - a[0])
+        samples.push([schedule.duration, a[1] + fraction * (b[1] - a[1]), a[2] + fraction * (b[2] - a[2])])
+      }
     }
   }
   if (samples.at(-1)![0] < schedule.duration) samples.push([schedule.duration, samples.at(-1)![1], samples.at(-1)![2]])
